@@ -426,12 +426,12 @@ QWidget* MainWindow::buildInputSection()
     algorithmCombo = new QComboBox();
     setupAlgorithmCombo(algorithmCombo);
     algorithmCombo->setAccessibleName(QStringLiteral("Hash type"));
-    algorithmCombo->setToolTip(QStringLiteral(
-        "Auto reads the expected checksum's length to pick the hash type for you, so\n"
-        "you do not need to know which one the vendor published — and computes only\n"
-        "that type, at the speed of picking it yourself.\n"
-        "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
-        "the run usually verifies without re-reading the file."));
+    algorithmCombo->setToolTip(
+        QStringLiteral("Auto reads the expected checksum's length to pick the hash type for you, so\n"
+                       "you do not need to know which one the vendor published — and computes only\n"
+                       "that type, at the speed of picking it yourself.\n"
+                       "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
+                       "the run usually verifies without re-reading the file."));
     expectedEdit = new QLineEdit();
     expectedEdit->setPlaceholderText(QStringLiteral("Paste the expected checksum here"));
     expectedEdit->setAccessibleName(QStringLiteral("Expected checksum"));
@@ -531,9 +531,8 @@ QWidget* MainWindow::buildComputedSection()
 
 QWidget* MainWindow::buildFooterWarning()
 {
-    auto* warning = new QLabel(QStringLiteral(
-        "Only trust checksums from the official operating system or vendor "
-        "download page. SHA1 and MD5 are legacy options."));
+    auto* warning = new QLabel(QStringLiteral("Only trust checksums from the official operating system or vendor "
+                                              "download page. SHA1 and MD5 are legacy options."));
     warning->setObjectName(QStringLiteral("footnote"));
     warning->setWordWrap(true);
     return warning;
@@ -889,8 +888,8 @@ void MainWindow::finishVerification(const iso::VerificationResult& result, quint
         const QString others = QStringLiteral("%1 hash types computed in one read pass — switching the hash "
                                               "type above is instant.")
                                    .arg(result.computedHashes.size());
-        detailLabel->setText(detailLabel->text().isEmpty() ? others
-                                                           : QStringLiteral("%1 %2").arg(detailLabel->text(), others));
+        detailLabel->setText(
+            detailLabel->text().isEmpty() ? others : QStringLiteral("%1 %2").arg(detailLabel->text(), others));
     }
 }
 
@@ -1023,9 +1022,8 @@ void MainWindow::showAbout()
     aboutBox.setWindowTitle(QStringLiteral("About ISO Integrity Check"));
     aboutBox.setText(QStringLiteral("ISO Integrity Check %1").arg(QString::fromLatin1(ISO_APP_VERSION)));
     aboutBox.setInformativeText(
-        QStringLiteral(
-            "Created by %1\n\nVerify ISO downloads with SHA512, SHA256, SHA1, and MD5 checksums.\n\nSHA1 "
-            "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")
+        QStringLiteral("Created by %1\n\nVerify ISO downloads with SHA512, SHA256, SHA1, and MD5 checksums.\n\nSHA1 "
+                       "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")
             .arg(QString::fromLatin1(AppAuthor)));
     aboutBox.setStandardButtons(QMessageBox::Ok);
     QPushButton* githubButton = aboutBox.addButton(QStringLiteral("Open GitHub"), QMessageBox::ActionRole);
@@ -1047,12 +1045,11 @@ void MainWindow::showOptionsMenu()
     // Changing this mid-run would not affect the job already reading, so the
     // choice is frozen while one is in flight rather than appearing to apply.
     unbufferedAction->setEnabled(!verificationRunning);
-    unbufferedAction->setToolTip(
-        QStringLiteral("Reads the ISO without filling the system's file cache with it.\n"
-                       "Slightly slower for a file that is still cached, which is the\n"
-                       "usual case just after a download, but it leaves the rest of the\n"
-                       "system's cached data in place. Ignored where the file cannot be\n"
-                       "read this way."));
+    unbufferedAction->setToolTip(QStringLiteral("Reads the ISO without filling the system's file cache with it.\n"
+                                                "Slightly slower for a file that is still cached, which is the\n"
+                                                "usual case just after a download, but it leaves the rest of the\n"
+                                                "system's cached data in place. Ignored where the file cannot be\n"
+                                                "read this way."));
     connect(unbufferedAction, &QAction::toggled, this, [this](bool checked) {
         appSettings.unbufferedReads = checked;
         // The digest is identical either way, so the cached hashes stay valid.
@@ -1087,8 +1084,8 @@ void MainWindow::applyCurrentTheme()
     }
     refreshStatusBadge();
     updateExpectedValidation();
-    if (currentStatus == iso::VerificationStatus::Mismatch && !activeExpectedChecksum.isEmpty() &&
-        computedEdit && !computedEdit->text().isEmpty()) {
+    if (currentStatus == iso::VerificationStatus::Mismatch && !activeExpectedChecksum.isEmpty() && computedEdit &&
+        !computedEdit->text().isEmpty()) {
         applyMismatchHighlight(activeExpectedChecksum, computedEdit->text());
     }
 }
@@ -1101,9 +1098,8 @@ void MainWindow::refreshStatusBadge()
     const QColor bg = iso::statusBadgeBackground(currentStatus, palette);
     const QColor fg = iso::statusBadgeText(currentStatus, palette);
 
-    statusLabel->setStyleSheet(QStringLiteral(
-                                   "QLabel#statusBadge { background: rgba(%1, %2, %3, %4); color: %5; "
-                                   "border-radius: 8px; padding: 8px 12px; font-weight: 700; }")
+    statusLabel->setStyleSheet(QStringLiteral("QLabel#statusBadge { background: rgba(%1, %2, %3, %4); color: %5; "
+                                              "border-radius: 8px; padding: 8px 12px; font-weight: 700; }")
                                    .arg(bg.red())
                                    .arg(bg.green())
                                    .arg(bg.blue())
@@ -1211,11 +1207,10 @@ void MainWindow::applyMismatchHighlight(const QString& expected, const QString& 
         mismatchPositions.isEmpty() ? normalizedExpected.toHtmlEscaped() : highlightMismatches(normalizedExpected);
     const QString computedHtml =
         mismatchPositions.isEmpty() ? normalizedComputed.toHtmlEscaped() : highlightMismatches(normalizedComputed);
-    mismatchDetailView->setHtml(QStringLiteral(
-                                    "<div style=\"word-wrap:break-word; word-break:break-all;\">"
-                                    "<p style=\"margin:0;\"><b>Expected:</b> %1</p>"
-                                    "<p style=\"margin:6px 0 0 0;\"><b>Computed:</b> %2</p>"
-                                    "</div>")
+    mismatchDetailView->setHtml(QStringLiteral("<div style=\"word-wrap:break-word; word-break:break-all;\">"
+                                               "<p style=\"margin:0;\"><b>Expected:</b> %1</p>"
+                                               "<p style=\"margin:6px 0 0 0;\"><b>Computed:</b> %2</p>"
+                                               "</div>")
                                     .arg(expectedHtml, computedHtml));
 
     const qreal docHeight = mismatchDetailView->document()->size().height();
@@ -1424,8 +1419,7 @@ void MainWindow::onAlgorithmChanged()
     activeExpectedChecksum = expected;
     applyMismatchHighlight(expected, cached);
     QString detail = QStringLiteral("Compared against the %1 hash from the last run.").arg(algorithm);
-    const QString summary =
-        iso::formatChecksumMismatchSummary(iso::checksumMismatchPositions(expected, cached));
+    const QString summary = iso::formatChecksumMismatchSummary(iso::checksumMismatchPositions(expected, cached));
     if (!summary.isEmpty()) {
         detail = QStringLiteral("%1 %2").arg(detail, summary);
     }

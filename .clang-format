@@ -10,3 +10,4 @@ SortIncludes: false
 BreakBeforeBraces: Custom
 BraceWrapping:
   AfterFunction: true
+AlwaysBreakTemplateDeclarations: Yes

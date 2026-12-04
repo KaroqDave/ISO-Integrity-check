@@ -100,11 +100,10 @@ void throwOnIncompleteRead(qint64 bytesHashed, qint64 expectedSize)
         return;
     }
 
-    const QString detail = bytesHashed < expectedSize
-                               ? QStringLiteral("only %1 of %2 bytes could be read").arg(bytesHashed).arg(expectedSize)
-                               : QStringLiteral("%1 bytes were read but the file reported %2")
-                                     .arg(bytesHashed)
-                                     .arg(expectedSize);
+    const QString detail =
+        bytesHashed < expectedSize
+            ? QStringLiteral("only %1 of %2 bytes could be read").arg(bytesHashed).arg(expectedSize)
+            : QStringLiteral("%1 bytes were read but the file reported %2").arg(bytesHashed).arg(expectedSize);
     throw std::runtime_error(QStringLiteral("The file was not read completely (%1). It may have been modified, or the "
                                             "drive disconnected, during verification.")
                                  .arg(detail)
@@ -1024,8 +1023,7 @@ QString calculateFileHash(
     CancelToken cancelToken,
     IoPolicy ioPolicy)
 {
-    return calculateFileHashes(
-               filePath, {algorithm}, std::move(progressCallback), std::move(cancelToken), ioPolicy)
+    return calculateFileHashes(filePath, {algorithm}, std::move(progressCallback), std::move(cancelToken), ioPolicy)
         .value(algorithm);
 }
 
@@ -1075,8 +1073,7 @@ VerificationResult verifyChecksum(
                 requested.append(extra);
             }
         }
-        computedHashes =
-            calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
+        computedHashes = calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
         computedHash = computedHashes.value(algorithm);
     } catch (const HashCancelledException&) {
         return {
@@ -1130,8 +1127,7 @@ qint64 readOnlyPass(const QString& filePath, bool useUnbufferedIo, CancelToken c
     auto source = makeChunkSource(filePath, useUnbufferedIo ? IoPolicy::Unbuffered : IoPolicy::Buffered, cancelToken);
 
     qint64 bytesRead = 0;
-    hashFileChunks(
-        *source, [&](const char*, qsizetype length) { bytesRead += length; }, cancelToken);
+    hashFileChunks(*source, [&](const char*, qsizetype length) { bytesRead += length; }, cancelToken);
     return bytesRead;
 }
 

@@ -129,8 +129,8 @@ int main(int argc, char* argv[])
     // extras list, which would quietly drop "SHA51" from --algorithm SHA256,SHA51.
     for (const QString& name : algorithms) {
         if (!iso::supportedHashes().contains(name)) {
-            QTextStream(stderr) << "Unsupported hash algorithm: " << name << ". Supported: "
-                                << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
+            QTextStream(stderr) << "Unsupported hash algorithm: " << name
+                                << ". Supported: " << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
             return 2;
         }
     }
@@ -183,8 +183,8 @@ int main(int argc, char* argv[])
         }
     }
 
-    const QStringList alsoCompute = algorithms.mid(algorithms.indexOf(algorithm) + 1) +
-                                    algorithms.mid(0, algorithms.indexOf(algorithm));
+    const QStringList alsoCompute =
+        algorithms.mid(algorithms.indexOf(algorithm) + 1) + algorithms.mid(0, algorithms.indexOf(algorithm));
     const auto result =
         iso::verifyChecksum(options.filePath, expectedChecksum, algorithm, {}, {}, alsoCompute, options.ioPolicy);
 
