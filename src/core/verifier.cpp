@@ -100,11 +100,10 @@ void throwOnIncompleteRead(qint64 bytesHashed, qint64 expectedSize)
         return;
     }
 
-    const QString detail = bytesHashed < expectedSize
-                               ? QStringLiteral("only %1 of %2 bytes could be read").arg(bytesHashed).arg(expectedSize)
-                               : QStringLiteral("%1 bytes were read but the file reported %2")
-                                     .arg(bytesHashed)
-                                     .arg(expectedSize);
+    const QString detail =
+        bytesHashed < expectedSize
+            ? QStringLiteral("only %1 of %2 bytes could be read").arg(bytesHashed).arg(expectedSize)
+            : QStringLiteral("%1 bytes were read but the file reported %2").arg(bytesHashed).arg(expectedSize);
     throw std::runtime_error(QStringLiteral("The file was not read completely (%1). It may have been modified, or the "
                                             "drive disconnected, during verification.")
                                  .arg(detail)
@@ -798,24 +797,20 @@ class ParallelDigest {
         }
 
         workers_.reserve(hashers_.size() - 1);
-        for (size_t index = 1; index < hashers_.size(); ++index) {
-            workers_.emplace_back([this, index]() { runWorker(index); });
+        try {
+            for (size_t index = 1; index < hashers_.size(); ++index) {
+                workers_.emplace_back([this, index]() { runWorker(index); });
+            }
+        } catch (...) {
+            // The destructor does not run for a throwing constructor, and
+            // destroying a joinable std::thread calls std::terminate. Stop the
+            // workers already started so a failed spawn surfaces as an error.
+            stopWorkers();
+            throw;
         }
     }
 
-    ~ParallelDigest()
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        work_.notify_all();
-        for (std::thread& worker : workers_) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
-    }
+    ~ParallelDigest() { stopWorkers(); }
 
     ParallelDigest(const ParallelDigest&) = delete;
     ParallelDigest& operator=(const ParallelDigest&) = delete;
@@ -857,6 +852,20 @@ class ParallelDigest {
     }
 
   private:
+    void stopWorkers()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        work_.notify_all();
+        for (std::thread& worker : workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+
     void runWorker(size_t index)
     {
         quint64 seenGeneration = 0;
@@ -1014,8 +1023,7 @@ QString calculateFileHash(
     CancelToken cancelToken,
     IoPolicy ioPolicy)
 {
-    return calculateFileHashes(
-               filePath, {algorithm}, std::move(progressCallback), std::move(cancelToken), ioPolicy)
+    return calculateFileHashes(filePath, {algorithm}, std::move(progressCallback), std::move(cancelToken), ioPolicy)
         .value(algorithm);
 }
 
@@ -1065,8 +1073,7 @@ VerificationResult verifyChecksum(
                 requested.append(extra);
             }
         }
-        computedHashes =
-            calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
+        computedHashes = calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
         computedHash = computedHashes.value(algorithm);
     } catch (const HashCancelledException&) {
         return {
@@ -1120,8 +1127,7 @@ qint64 readOnlyPass(const QString& filePath, bool useUnbufferedIo, CancelToken c
     auto source = makeChunkSource(filePath, useUnbufferedIo ? IoPolicy::Unbuffered : IoPolicy::Buffered, cancelToken);
 
     qint64 bytesRead = 0;
-    hashFileChunks(
-        *source, [&](const char*, qsizetype length) { bytesRead += length; }, cancelToken);
+    hashFileChunks(*source, [&](const char*, qsizetype length) { bytesRead += length; }, cancelToken);
     return bytesRead;
 }
 

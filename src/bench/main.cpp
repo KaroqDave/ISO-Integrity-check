@@ -279,8 +279,8 @@ int main(int argc, char* argv[])
         if (unbufferedAvailable) {
             out << Qt::endl << QStringLiteral("Buffered versus unbuffered, native backend") << Qt::endl;
             for (const QString& algorithm : algorithms) {
-                const qint64 unbufferedMs = timeFastestPass(
-                    passes, [&]() { iso::bench::hashWithBackend(filePath, {algorithm}, true, true); });
+                const qint64 unbufferedMs =
+                    timeFastestPass(passes, [&]() { iso::bench::hashWithBackend(filePath, {algorithm}, true, true); });
                 printRow(out, QStringLiteral("%1, unbuffered").arg(algorithm), fileSize, unbufferedMs);
             }
         }

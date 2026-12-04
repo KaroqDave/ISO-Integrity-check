@@ -31,6 +31,7 @@
 #include <QPoint>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QTextEdit>
 #include <QTextDocument>
@@ -60,6 +61,14 @@ constexpr auto AppProfileUrl = "https://github.com/KaroqDave";
 const QString AutoAlgorithm = QStringLiteral("AUTO");
 // What Auto stands for until an expected checksum gives its length away.
 const QString AutoFallbackAlgorithm = QStringLiteral("SHA256");
+
+// What each section accepts, for the message shown when a drop is refused.
+const QString ImageTypeDescription =
+    QStringLiteral("an ISO or disk image (.iso, .img, .img.xz, .qcow2, .vmdk, .wim, .dmg, ...). To verify any other "
+                   "kind of file, pick it with Browse... and choose \"All files\"");
+const QString ChecksumTypeDescription =
+    QStringLiteral("a checksum file (SHA256SUMS, CHECKSUM, .sha256, .sha512, .sha1, .md5, .txt, ...). To use another "
+                   "file, pick it with Import checksum file... and choose \"All files\"");
 
 QGroupBox* card(const QString& title)
 {
@@ -397,7 +406,7 @@ QWidget* MainWindow::buildFileSection()
     fileLayout->setSpacing(10);
     fileEdit = new QLineEdit();
     fileEdit->setReadOnly(true);
-    fileEdit->setPlaceholderText(QStringLiteral("Select an .iso file to verify, or drag and drop one here"));
+    fileEdit->setPlaceholderText(QStringLiteral("Select an ISO or disk image to verify, or drag and drop one here"));
     fileEdit->setAccessibleName(QStringLiteral("ISO file path"));
     fileEdit->setAccessibleDescription(QStringLiteral("Path to the ISO file to verify"));
     browseIsoButton = styledButton(QStringLiteral("&Browse..."), "secondary");
@@ -417,12 +426,12 @@ QWidget* MainWindow::buildInputSection()
     algorithmCombo = new QComboBox();
     setupAlgorithmCombo(algorithmCombo);
     algorithmCombo->setAccessibleName(QStringLiteral("Hash type"));
-    algorithmCombo->setToolTip(QStringLiteral(
-        "Auto reads the expected checksum's length to pick the hash type for you, so\n"
-        "you do not need to know which one the vendor published — and computes only\n"
-        "that type, at the speed of picking it yourself.\n"
-        "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
-        "the run usually verifies without re-reading the file."));
+    algorithmCombo->setToolTip(
+        QStringLiteral("Auto reads the expected checksum's length to pick the hash type for you, so\n"
+                       "you do not need to know which one the vendor published — and computes only\n"
+                       "that type, at the speed of picking it yourself.\n"
+                       "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
+                       "the run usually verifies without re-reading the file."));
     expectedEdit = new QLineEdit();
     expectedEdit->setPlaceholderText(QStringLiteral("Paste the expected checksum here"));
     expectedEdit->setAccessibleName(QStringLiteral("Expected checksum"));
@@ -434,6 +443,7 @@ QWidget* MainWindow::buildInputSection()
             refreshComputedFromCache();
         }
     });
+    connect(expectedEdit, &QLineEdit::textEdited, this, &MainWindow::onExpectedEdited);
     connect(algorithmCombo, &QComboBox::currentTextChanged, this, &MainWindow::onAlgorithmChanged);
     expectedHintLabel = new QLabel;
     expectedHintLabel->setObjectName(QStringLiteral("footnote"));
@@ -521,9 +531,8 @@ QWidget* MainWindow::buildComputedSection()
 
 QWidget* MainWindow::buildFooterWarning()
 {
-    auto* warning = new QLabel(QStringLiteral(
-        "Only trust checksums from the official operating system or vendor "
-        "download page. SHA1 and MD5 are legacy options."));
+    auto* warning = new QLabel(QStringLiteral("Only trust checksums from the official operating system or vendor "
+                                              "download page. SHA1 and MD5 are legacy options."));
     warning->setObjectName(QStringLiteral("footnote"));
     warning->setWordWrap(true);
     return warning;
@@ -533,11 +542,13 @@ void MainWindow::browseIsoFile()
 {
     const QString selected = QFileDialog::getOpenFileName(
         this,
-        QStringLiteral("Choose ISO file"),
+        QStringLiteral("Choose ISO or disk image"),
         iso::browseStartDirectory(appSettings.lastIsoDir),
-        QStringLiteral("ISO files (*.iso)"));
+        QStringLiteral("ISO and disk images (%1);;All files (*)")
+            .arg(iso::imageFileNameFilters().join(QLatin1Char(' '))));
     if (!selected.isEmpty()) {
-        trySetIsoFile(selected);
+        // Picked by hand, so whatever it is, it is what the user wants checked.
+        trySetIsoFile(selected, true);
     }
 }
 
@@ -550,10 +561,10 @@ void MainWindow::rejectWrongFileType(const QString& path, const QString& expecte
             .arg(QFileInfo(path).fileName(), expectedDescription));
 }
 
-bool MainWindow::trySetIsoFile(const QString& path)
+bool MainWindow::trySetIsoFile(const QString& path, bool anyFileType)
 {
-    if (!isIsoPath(path)) {
-        rejectWrongFileType(path, QStringLiteral("an ISO file with the .iso extension"));
+    if (!anyFileType && !isImagePath(path)) {
+        rejectWrongFileType(path, ImageTypeDescription);
         return false;
     }
 
@@ -578,6 +589,9 @@ void MainWindow::setIsoFile(const QString& path)
     // screen under the new filename would misrepresent it.
     setComputedHash({});
     clearMismatchHighlight();
+    if (reresolveImportedChecksum()) {
+        return;
+    }
     setStatus(
         iso::VerificationStatus::Generated, QStringLiteral("ISO selected. Paste or import the matching checksum."));
     updateExpectedValidation();
@@ -589,16 +603,19 @@ void MainWindow::browseChecksumFile()
         this,
         QStringLiteral("Choose checksum file"),
         iso::browseStartDirectory(appSettings.lastChecksumDir),
-        QStringLiteral("Checksum files (*.sha256 *.sha512 *.sha1 *.md5 *.txt *SUMS)"));
+        QStringLiteral("Checksum files (*.sha256 *.sha512 *.sha1 *.md5 *.sha256sum *.sha512sum *.txt *SUMS *sums "
+                       "*sum *CHECKSUM* *.DIGESTS);;All files (*)"));
     if (!selected.isEmpty()) {
-        tryImportChecksumFile(selected);
+        // The content decides from here: an unrelated file fails to parse with
+        // a message saying so, and oversized ones are refused before reading.
+        tryImportChecksumFile(selected, true);
     }
 }
 
-bool MainWindow::tryImportChecksumFile(const QString& path)
+bool MainWindow::tryImportChecksumFile(const QString& path, bool anyFileType)
 {
-    if (!isChecksumPath(path)) {
-        rejectWrongFileType(path, QStringLiteral("a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+    if (!anyFileType && !isChecksumPath(path)) {
+        rejectWrongFileType(path, ChecksumTypeDescription);
         return false;
     }
 
@@ -618,24 +635,14 @@ bool MainWindow::tryImportChecksumFile(const QString& path)
 void MainWindow::importChecksumFile(const QString& path)
 {
     try {
-        const auto parsed = iso::loadChecksumFile(path, fileEdit->text().isEmpty() ? QString{} : fileEdit->text());
-        // Auto already resolves to whatever the import turned up, so an import
-        // must not quietly drag the user off their Auto selection.
-        if (!isAutoAlgorithm()) {
-            setAlgorithm(parsed.algorithm);
-        }
-        expectedEdit->setText(parsed.checksum);
-
-        const QString source = QFileInfo(path).fileName();
-        const QString detail =
-            parsed.filename.isEmpty()
-                ? QStringLiteral("Imported %1 from %2, line %3.").arg(parsed.algorithm, source).arg(parsed.lineNumber)
-                : QStringLiteral("Imported %1 from %2, line %3: %4")
-                      .arg(parsed.algorithm, source)
-                      .arg(parsed.lineNumber)
-                      .arg(parsed.filename);
-        setStatus(iso::VerificationStatus::Generated, QStringLiteral("Checksum imported."), detail);
-        updateExpectedValidation();
+        const auto parsed = iso::loadChecksumFile(path, fileEdit->text());
+        applyImportedChecksum(parsed, path);
+        setStatus(
+            iso::VerificationStatus::Generated,
+            parsed.entryMatch == iso::EntryMatch::OtherFile
+                ? QStringLiteral("Checksum imported, but the file has no entry for this ISO.")
+                : QStringLiteral("Checksum imported."),
+            importDetail(parsed, path));
     } catch (const std::exception& error) {
         QMessageBox::critical(this, QStringLiteral("Checksum file"), QString::fromUtf8(error.what()));
         setStatus(
@@ -643,6 +650,124 @@ void MainWindow::importChecksumFile(const QString& path)
             QStringLiteral("Checksum file could not be imported."),
             QString::fromUtf8(error.what()));
     }
+}
+
+void MainWindow::applyImportedChecksum(const iso::ParsedChecksum& parsed, const QString& checksumPath)
+{
+    // Auto already resolves to whatever the import turned up, so an import
+    // must not quietly drag the user off their Auto selection.
+    if (!isAutoAlgorithm()) {
+        setAlgorithm(parsed.algorithm);
+    }
+    expectedEdit->setText(parsed.checksum);
+    importedChecksumPath = checksumPath;
+    importedChecksum = parsed.checksum;
+    updateExpectedValidation();
+}
+
+bool MainWindow::reresolveImportedChecksum()
+{
+    // Only while the field still holds what the import put there: a checksum
+    // typed or pasted since then is the user's, not the file's.
+    if (importedChecksumPath.isEmpty() || iso::normalizeChecksum(expectedEdit->text()) != importedChecksum) {
+        return false;
+    }
+
+    try {
+        const auto parsed = iso::loadChecksumFile(importedChecksumPath, fileEdit->text());
+        applyImportedChecksum(parsed, importedChecksumPath);
+        setStatus(
+            iso::VerificationStatus::Generated,
+            parsed.entryMatch == iso::EntryMatch::OtherFile
+                ? QStringLiteral("ISO selected, but the imported checksum file has no entry for it.")
+                : QStringLiteral("ISO selected. The imported checksum was matched to it."),
+            importDetail(parsed, importedChecksumPath));
+    } catch (const std::exception& error) {
+        // The value on screen was picked without this ISO's name and can no
+        // longer be checked against the file, so it is not left in place.
+        const QString source = QFileInfo(importedChecksumPath).fileName();
+        importedChecksumPath.clear();
+        importedChecksum.clear();
+        expectedEdit->clear();
+        setStatus(
+            iso::VerificationStatus::Error,
+            QStringLiteral("The imported checksum file has no usable entry for this ISO."),
+            QStringLiteral("%1: %2").arg(source, QString::fromUtf8(error.what())));
+    }
+    return true;
+}
+
+QString MainWindow::importDetail(const iso::ParsedChecksum& parsed, const QString& checksumPath) const
+{
+    const QString source = QFileInfo(checksumPath).fileName();
+    if (parsed.entryMatch == iso::EntryMatch::OtherFile) {
+        return QStringLiteral("%1 has no entry for %2, so the %3 checksum on line %4, for %5, was used. If you "
+                              "renamed the download, check that this is the file the checksum is for.")
+            .arg(source, QFileInfo(fileEdit->text()).fileName(), parsed.algorithm)
+            .arg(parsed.lineNumber)
+            .arg(parsed.filename);
+    }
+    if (parsed.filename.isEmpty()) {
+        return QStringLiteral("Imported %1 from %2, line %3.").arg(parsed.algorithm, source).arg(parsed.lineNumber);
+    }
+    return QStringLiteral("Imported %1 from %2, line %3: %4")
+        .arg(parsed.algorithm, source)
+        .arg(parsed.lineNumber)
+        .arg(parsed.filename);
+}
+
+void MainWindow::onExpectedEdited(const QString& text)
+{
+    // A checksum usually arrives from a download page as a whole
+    // "<hash>  <file>" line, "SHA256: <hash>", or a digest split into groups.
+    // Reduce it to the digest so it validates, rather than refusing the paste.
+    static const QRegularExpression bareHex(QStringLiteral("^[0-9a-fA-F]*$"));
+    if (bareHex.match(text.trimmed()).hasMatch()) {
+        return;
+    }
+
+    std::optional<iso::ParsedChecksum> extracted;
+    try {
+        extracted = iso::extractChecksum(text, fileEdit->text());
+    } catch (const std::exception&) {
+        // An unsupported algorithm: updateExpectedValidation() says which.
+        return;
+    }
+    if (!extracted.has_value()) {
+        return;
+    }
+
+    // Deferred, because replacing the text from inside textEdited leaves
+    // QLineEdit finishing the edit with the string it started from.
+    const iso::ParsedChecksum parsed = *extracted;
+    QMetaObject::invokeMethod(
+        this,
+        [this, parsed, original = text]() {
+            if (!expectedEdit || expectedEdit->text() != original) {
+                return;
+            }
+            expectedEdit->setText(parsed.checksum);
+            if (parsed.entryMatch == iso::EntryMatch::OtherFile) {
+                detailLabel->setText(
+                    QStringLiteral("The pasted line is for %1, not %2. Check that it is the right checksum.")
+                        .arg(parsed.filename, QFileInfo(fileEdit->text()).fileName()));
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+QString MainWindow::mismatchHint(const QString& algorithm, const QString& expectedChecksum) const
+{
+    // Auto reads a 128-character checksum as SHA512, but BLAKE2b digests (Arch
+    // Linux's b2sums.txt) are that long too. A checksum from a file was already
+    // screened for that by its labels and name; a pasted one cannot be.
+    const bool imported =
+        !importedChecksumPath.isEmpty() && iso::normalizeChecksum(expectedChecksum) == importedChecksum;
+    if (!isAutoAlgorithm() || algorithm != QStringLiteral("SHA512") || imported) {
+        return {};
+    }
+    return QStringLiteral("BLAKE2b checksums are 128 characters long too: if this one is from a b2sums file, verify "
+                          "with the vendor's SHA256 or SHA512 checksum instead.");
 }
 
 void MainWindow::onVerifyOrCancelClicked()
@@ -667,15 +792,12 @@ void MainWindow::startVerification()
         return;
     }
 
-    if (!isIsoPath(filePath)) {
-        rejectWrongFileType(filePath, QStringLiteral("an ISO file with the .iso extension"));
-        return;
-    }
-
+    // The file type was settled when the file was chosen: a drop had to look
+    // like an image, and a file picked by hand is whatever the user wants.
     const QFileInfo fileInfo(filePath);
     if (!fileInfo.exists() || !fileInfo.isFile()) {
         QMessageBox::warning(
-            this, QStringLiteral("ISO file"), QStringLiteral("The selected path is not an existing ISO file."));
+            this, QStringLiteral("ISO file"), QStringLiteral("The selected path is not an existing file."));
         return;
     }
 
@@ -750,6 +872,9 @@ void MainWindow::finishVerification(const iso::VerificationResult& result, quint
         if (!mismatchSummary.isEmpty()) {
             detail = QStringLiteral("%1 %2").arg(detail, mismatchSummary);
         }
+        if (const QString hint = mismatchHint(activeAlgorithm, activeExpectedChecksum); !hint.isEmpty()) {
+            detail = QStringLiteral("%1 %2").arg(detail, hint);
+        }
         setStatus(result.status, result.message, detail);
     } else {
         clearMismatchHighlight();
@@ -763,8 +888,8 @@ void MainWindow::finishVerification(const iso::VerificationResult& result, quint
         const QString others = QStringLiteral("%1 hash types computed in one read pass — switching the hash "
                                               "type above is instant.")
                                    .arg(result.computedHashes.size());
-        detailLabel->setText(detailLabel->text().isEmpty() ? others
-                                                           : QStringLiteral("%1 %2").arg(detailLabel->text(), others));
+        detailLabel->setText(
+            detailLabel->text().isEmpty() ? others : QStringLiteral("%1 %2").arg(detailLabel->text(), others));
     }
 }
 
@@ -876,6 +1001,8 @@ void MainWindow::clearAll()
     }
 
     clearHashCache();
+    importedChecksumPath.clear();
+    importedChecksum.clear();
     fileEdit->clear();
     fileEdit->setToolTip({});
     expectedEdit->clear();
@@ -895,9 +1022,8 @@ void MainWindow::showAbout()
     aboutBox.setWindowTitle(QStringLiteral("About ISO Integrity Check"));
     aboutBox.setText(QStringLiteral("ISO Integrity Check %1").arg(QString::fromLatin1(ISO_APP_VERSION)));
     aboutBox.setInformativeText(
-        QStringLiteral(
-            "Created by %1\n\nVerify ISO downloads with SHA512, SHA256, SHA1, and MD5 checksums.\n\nSHA1 "
-            "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")
+        QStringLiteral("Created by %1\n\nVerify ISO downloads with SHA512, SHA256, SHA1, and MD5 checksums.\n\nSHA1 "
+                       "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")
             .arg(QString::fromLatin1(AppAuthor)));
     aboutBox.setStandardButtons(QMessageBox::Ok);
     QPushButton* githubButton = aboutBox.addButton(QStringLiteral("Open GitHub"), QMessageBox::ActionRole);
@@ -919,12 +1045,11 @@ void MainWindow::showOptionsMenu()
     // Changing this mid-run would not affect the job already reading, so the
     // choice is frozen while one is in flight rather than appearing to apply.
     unbufferedAction->setEnabled(!verificationRunning);
-    unbufferedAction->setToolTip(
-        QStringLiteral("Reads the ISO without filling the system's file cache with it.\n"
-                       "Slightly slower for a file that is still cached, which is the\n"
-                       "usual case just after a download, but it leaves the rest of the\n"
-                       "system's cached data in place. Ignored where the file cannot be\n"
-                       "read this way."));
+    unbufferedAction->setToolTip(QStringLiteral("Reads the ISO without filling the system's file cache with it.\n"
+                                                "Slightly slower for a file that is still cached, which is the\n"
+                                                "usual case just after a download, but it leaves the rest of the\n"
+                                                "system's cached data in place. Ignored where the file cannot be\n"
+                                                "read this way."));
     connect(unbufferedAction, &QAction::toggled, this, [this](bool checked) {
         appSettings.unbufferedReads = checked;
         // The digest is identical either way, so the cached hashes stay valid.
@@ -959,8 +1084,8 @@ void MainWindow::applyCurrentTheme()
     }
     refreshStatusBadge();
     updateExpectedValidation();
-    if (currentStatus == iso::VerificationStatus::Mismatch && !activeExpectedChecksum.isEmpty() &&
-        computedEdit && !computedEdit->text().isEmpty()) {
+    if (currentStatus == iso::VerificationStatus::Mismatch && !activeExpectedChecksum.isEmpty() && computedEdit &&
+        !computedEdit->text().isEmpty()) {
         applyMismatchHighlight(activeExpectedChecksum, computedEdit->text());
     }
 }
@@ -973,9 +1098,8 @@ void MainWindow::refreshStatusBadge()
     const QColor bg = iso::statusBadgeBackground(currentStatus, palette);
     const QColor fg = iso::statusBadgeText(currentStatus, palette);
 
-    statusLabel->setStyleSheet(QStringLiteral(
-                                   "QLabel#statusBadge { background: rgba(%1, %2, %3, %4); color: %5; "
-                                   "border-radius: 8px; padding: 8px 12px; font-weight: 700; }")
+    statusLabel->setStyleSheet(QStringLiteral("QLabel#statusBadge { background: rgba(%1, %2, %3, %4); color: %5; "
+                                              "border-radius: 8px; padding: 8px 12px; font-weight: 700; }")
                                    .arg(bg.red())
                                    .arg(bg.green())
                                    .arg(bg.blue())
@@ -1016,11 +1140,18 @@ void MainWindow::updateExpectedValidation(bool autoDetectAlgorithm)
         // more useful than naming the one Auto happened to fall back to. Any
         // other complaint (non-hex characters) is reported as-is.
         const bool lengthFitsSomeAlgorithm = iso::algorithmFromChecksumLength(value.size()).has_value();
-        expectedHintLabel->setText(
-            isAutoAlgorithm() && !lengthFitsSomeAlgorithm
-                ? QStringLiteral("No supported hash type has %1 characters. Expected 32, 40, 64, or 128.")
-                      .arg(value.size())
-                : *error);
+        QString message = isAutoAlgorithm() && !lengthFitsSomeAlgorithm
+                              ? QStringLiteral("No supported hash type has %1 characters. Expected 32, 40, 64, or 128.")
+                                    .arg(value.size())
+                              : *error;
+        // A pasted "BLAKE2b (file) = ..." is refused for a reason worth
+        // naming, rather than for its length.
+        try {
+            iso::extractChecksum(value);
+        } catch (const std::exception& unsupported) {
+            message = QString::fromUtf8(unsupported.what());
+        }
+        expectedHintLabel->setText(message);
         expectedHintLabel->setStyleSheet(QStringLiteral("color: %1;").arg(palette.statusError.name(QColor::HexRgb)));
         return;
     }
@@ -1076,11 +1207,10 @@ void MainWindow::applyMismatchHighlight(const QString& expected, const QString& 
         mismatchPositions.isEmpty() ? normalizedExpected.toHtmlEscaped() : highlightMismatches(normalizedExpected);
     const QString computedHtml =
         mismatchPositions.isEmpty() ? normalizedComputed.toHtmlEscaped() : highlightMismatches(normalizedComputed);
-    mismatchDetailView->setHtml(QStringLiteral(
-                                    "<div style=\"word-wrap:break-word; word-break:break-all;\">"
-                                    "<p style=\"margin:0;\"><b>Expected:</b> %1</p>"
-                                    "<p style=\"margin:6px 0 0 0;\"><b>Computed:</b> %2</p>"
-                                    "</div>")
+    mismatchDetailView->setHtml(QStringLiteral("<div style=\"word-wrap:break-word; word-break:break-all;\">"
+                                               "<p style=\"margin:0;\"><b>Expected:</b> %1</p>"
+                                               "<p style=\"margin:6px 0 0 0;\"><b>Computed:</b> %2</p>"
+                                               "</div>")
                                     .arg(expectedHtml, computedHtml));
 
     const qreal docHeight = mismatchDetailView->document()->size().height();
@@ -1289,10 +1419,12 @@ void MainWindow::onAlgorithmChanged()
     activeExpectedChecksum = expected;
     applyMismatchHighlight(expected, cached);
     QString detail = QStringLiteral("Compared against the %1 hash from the last run.").arg(algorithm);
-    const QString summary =
-        iso::formatChecksumMismatchSummary(iso::checksumMismatchPositions(expected, cached));
+    const QString summary = iso::formatChecksumMismatchSummary(iso::checksumMismatchPositions(expected, cached));
     if (!summary.isEmpty()) {
         detail = QStringLiteral("%1 %2").arg(detail, summary);
+    }
+    if (const QString hint = mismatchHint(algorithm, expected); !hint.isEmpty()) {
+        detail = QStringLiteral("%1 %2").arg(detail, hint);
     }
     setStatus(
         iso::VerificationStatus::Mismatch,
@@ -1325,17 +1457,14 @@ quint64 MainWindow::nextJobToken()
     return ++jobTokenCounter;
 }
 
-bool MainWindow::isIsoPath(const QString& path) const
+bool MainWindow::isImagePath(const QString& path) const
 {
-    return path.endsWith(QStringLiteral(".iso"), Qt::CaseInsensitive);
+    return iso::isImageFileName(path);
 }
 
 bool MainWindow::isChecksumPath(const QString& path) const
 {
-    const QString lower = path.toLower();
-    return lower.endsWith(QStringLiteral(".sha256")) || lower.endsWith(QStringLiteral(".sha512")) ||
-           lower.endsWith(QStringLiteral(".sha1")) || lower.endsWith(QStringLiteral(".md5")) ||
-           lower.endsWith(QStringLiteral(".txt")) || lower.endsWith(QStringLiteral("sums"));
+    return iso::isChecksumFileName(path);
 }
 
 bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget) const
@@ -1351,7 +1480,7 @@ bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget
         const QString path = url.toLocalFile();
 
         if (targetWidget == fileSection) {
-            if (isIsoPath(path)) {
+            if (isImagePath(path)) {
                 return true;
             }
             continue;
@@ -1364,7 +1493,7 @@ bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget
             continue;
         }
 
-        if (isIsoPath(path) || isChecksumPath(path)) {
+        if (isImagePath(path) || isChecksumPath(path)) {
             return true;
         }
     }
@@ -1383,7 +1512,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
             continue;
         }
         const QString path = url.toLocalFile();
-        if (isIsoPath(path) && isoPath.isEmpty()) {
+        if (isImagePath(path) && isoPath.isEmpty()) {
             isoPath = path;
         } else if (isChecksumPath(path) && checksumPath.isEmpty()) {
             checksumPath = path;
@@ -1404,7 +1533,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
             return;
         }
         if (!firstUnsupported.isEmpty()) {
-            rejectWrongFileType(firstUnsupported, QStringLiteral("an ISO file with the .iso extension"));
+            rejectWrongFileType(firstUnsupported, ImageTypeDescription);
         }
         return;
     }
@@ -1415,8 +1544,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
             return;
         }
         if (!firstUnsupported.isEmpty()) {
-            rejectWrongFileType(
-                firstUnsupported, QStringLiteral("a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+            rejectWrongFileType(firstUnsupported, ChecksumTypeDescription);
         }
         return;
     }
@@ -1431,8 +1559,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
     }
     if (!firstUnsupported.isEmpty()) {
         rejectWrongFileType(
-            firstUnsupported,
-            QStringLiteral("an ISO file (.iso) or a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+            firstUnsupported, QStringLiteral("%1; or %2").arg(ImageTypeDescription, ChecksumTypeDescription));
     }
 }
 
@@ -1504,16 +1631,21 @@ void MainWindow::handleLaunchArgs(const QStringList& paths, bool autoVerify)
     QString isoPath;
     QString checksumPath;
 
+    // Files passed on the command line, or by "Open with", were chosen on
+    // purpose, so anything that is not a checksum list is taken as the file to
+    // verify.
     for (const QString& path : paths) {
-        if (isIsoPath(path) && isoPath.isEmpty()) {
+        if (isChecksumPath(path) && !isImagePath(path)) {
+            if (checksumPath.isEmpty()) {
+                checksumPath = path;
+            }
+        } else if (isoPath.isEmpty()) {
             isoPath = path;
-        } else if (isChecksumPath(path) && checksumPath.isEmpty()) {
-            checksumPath = path;
         }
     }
 
     if (!isoPath.isEmpty()) {
-        trySetIsoFile(isoPath);
+        trySetIsoFile(isoPath, true);
     }
     if (!checksumPath.isEmpty()) {
         tryImportChecksumFile(checksumPath);

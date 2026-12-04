@@ -3,6 +3,7 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QTextStream>
 
 #ifndef ISO_APP_VERSION
@@ -128,8 +129,8 @@ int main(int argc, char* argv[])
     // extras list, which would quietly drop "SHA51" from --algorithm SHA256,SHA51.
     for (const QString& name : algorithms) {
         if (!iso::supportedHashes().contains(name)) {
-            QTextStream(stderr) << "Unsupported hash algorithm: " << name << ". Supported: "
-                                << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
+            QTextStream(stderr) << "Unsupported hash algorithm: " << name
+                                << ". Supported: " << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
             return 2;
         }
     }
@@ -145,12 +146,31 @@ int main(int argc, char* argv[])
             if (!algorithms.contains(algorithm)) {
                 algorithms.prepend(algorithm);
             }
+            if (parsed.entryMatch == iso::EntryMatch::OtherFile) {
+                QTextStream(stderr) << "Warning: " << QFileInfo(options.checksumFilePath).fileName()
+                                    << " has no entry for " << QFileInfo(options.filePath).fileName() << "; using line "
+                                    << parsed.lineNumber << " (" << parsed.filename << ") instead.\n";
+            }
         } catch (const std::exception& error) {
             QTextStream(stderr) << error.what() << '\n';
             return 2;
         }
-    } else if (
-        const auto inferred = iso::algorithmFromChecksumLength(iso::normalizeChecksum(expectedChecksum).size())) {
+    } else if (!expectedChecksum.isEmpty()) {
+        // Accept the forms a checksum is usually copied in: a whole
+        // "<hash>  <file>" line, "SHA256: <hash>", or a digest split into
+        // groups. Anything unrecognised is left for verifyChecksum to explain.
+        try {
+            if (const auto extracted = iso::extractChecksum(expectedChecksum, options.filePath)) {
+                expectedChecksum = extracted->checksum;
+            }
+        } catch (const std::exception& error) {
+            QTextStream(stderr) << error.what() << '\n';
+            return 2;
+        }
+    }
+
+    const auto inferred = iso::algorithmFromChecksumLength(iso::normalizeChecksum(expectedChecksum).size());
+    if (options.checksumFilePath.isEmpty() && inferred.has_value()) {
         if (algorithms.contains(*inferred)) {
             // Several algorithms were asked for and one matches the pasted
             // checksum's length; verify against that one.
@@ -163,8 +183,8 @@ int main(int argc, char* argv[])
         }
     }
 
-    const QStringList alsoCompute = algorithms.mid(algorithms.indexOf(algorithm) + 1) +
-                                    algorithms.mid(0, algorithms.indexOf(algorithm));
+    const QStringList alsoCompute =
+        algorithms.mid(algorithms.indexOf(algorithm) + 1) + algorithms.mid(0, algorithms.indexOf(algorithm));
     const auto result =
         iso::verifyChecksum(options.filePath, expectedChecksum, algorithm, {}, {}, alsoCompute, options.ioPolicy);
 
