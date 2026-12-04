@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/checksum.h"
 #include "core/verifier.h"
 #include "gui/app_settings.h"
 #include "gui/theme.h"
@@ -63,11 +64,18 @@ class MainWindow : public QMainWindow {
     QWidget* buildFooterWarning();
     void browseIsoFile();
     void importChecksumFile(const QString& path);
+    void applyImportedChecksum(const iso::ParsedChecksum& parsed, const QString& checksumPath);
+    bool reresolveImportedChecksum();
+    QString importDetail(const iso::ParsedChecksum& parsed, const QString& checksumPath) const;
     void browseChecksumFile();
     void setIsoFile(const QString& path);
-    bool trySetIsoFile(const QString& path);
-    bool tryImportChecksumFile(const QString& path);
+    // anyFileType skips the extension check, for a file the user picked
+    // explicitly (the file dialog's "All files", or "Open with").
+    bool trySetIsoFile(const QString& path, bool anyFileType = false);
+    bool tryImportChecksumFile(const QString& path, bool anyFileType = false);
     void rejectWrongFileType(const QString& path, const QString& expectedDescription);
+    void onExpectedEdited(const QString& text);
+    QString mismatchHint(const QString& algorithm, const QString& expectedChecksum) const;
     void onVerifyOrCancelClicked();
     void startVerification();
     void cancelVerification();
@@ -100,7 +108,7 @@ class MainWindow : public QMainWindow {
     void cacheComputedHashes(const QHash<QString, QString>& hashes);
     void clearHashCache();
     quint64 nextJobToken();
-    bool isIsoPath(const QString& path) const;
+    bool isImagePath(const QString& path) const;
     bool isChecksumPath(const QString& path) const;
     bool acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget) const;
     void processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidget);
@@ -129,6 +137,13 @@ class MainWindow : public QMainWindow {
     // guarded by a path+size+mtime identity so an edited file invalidates it.
     QString cachedFileIdentity;
     QHash<QString, QString> cachedHashes;
+
+    // The checksum file the expected field was last filled from, and the value
+    // it put there. A file imported before the ISO was chosen had no file name
+    // to match, so when the ISO changes while the field still holds that value
+    // the file is read again for the new ISO's own entry.
+    QString importedChecksumPath;
+    QString importedChecksum;
 
     VerificationController verificationController;
     iso::AppSettings appSettings;
