@@ -12,11 +12,28 @@
 #   BUILD_DIR          CMake build directory (default: build-linux)
 #   TOOLS_DIR          Where linuxdeploy tools are cached (default: $HOME/.cache/iso-integrity-check-tools)
 #   NO_STRIP           Disable linuxdeploy stripping (default: true; avoids .relr.dyn issues on rolling distros)
+#
+# Pinning the packaging tools (recommended for release builds):
+#   LINUXDEPLOY_TAG               linuxdeploy release tag (default: continuous)
+#   LINUXDEPLOY_QT_PLUGIN_TAG     linuxdeploy-plugin-qt release tag (default: continuous)
+#   LINUXDEPLOY_SHA256            Expected SHA-256 of linuxdeploy-x86_64.AppImage
+#   LINUXDEPLOY_QT_PLUGIN_SHA256  Expected SHA-256 of linuxdeploy-plugin-qt-x86_64.AppImage
+#
+# linuxdeploy copies these tools' output straight into the shipped AppImage, so
+# a tampered download would end up in every release. When a SHA-256 is given,
+# the tool is refused unless it matches, cached copies included. Either way the
+# script prints the SHA-256 of the tools it used, so a release build's log
+# records exactly what packaged it, and those values can be pinned here.
 
 set -euo pipefail
+# Bash clears -e inside $(...), which is how the helpers below hand back their
+# results; without this a failed download would carry on with an empty path.
+shopt -s inherit_errexit
 
-readonly LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
-readonly LINUXDEPLOY_QT_PLUGIN_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+readonly LINUXDEPLOY_TAG="${LINUXDEPLOY_TAG:-continuous}"
+readonly LINUXDEPLOY_QT_PLUGIN_TAG="${LINUXDEPLOY_QT_PLUGIN_TAG:-continuous}"
+readonly LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-x86_64.AppImage"
+readonly LINUXDEPLOY_QT_PLUGIN_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/${LINUXDEPLOY_QT_PLUGIN_TAG}/linuxdeploy-plugin-qt-x86_64.AppImage"
 
 RepoRoot="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
@@ -52,22 +69,47 @@ get_project_version() {
         | head -1
 }
 
+# Downloads a packaging tool once into the cache, checks it against an expected
+# SHA-256 when one is given, and prints the path. The tag is part of the cached
+# name so that changing the pin fetches the new version instead of reusing the
+# old one.
+fetch_tool() {
+    local label="$1" url="$2" tag="$3" expected_sha256="$4" file_name="$5"
+    local path="$ToolsDir/$tag/$file_name"
+    mkdir -p "$ToolsDir/$tag"
+
+    if [[ ! -x "$path" ]]; then
+        echo "Downloading $label ($tag)..." >&2
+        # Into a temporary file first, so an interrupted download is never
+        # mistaken for a cached tool on the next run.
+        if ! curl -fsSL -o "$path.part" "$url"; then
+            rm -f "$path.part"
+            echo "error: could not download $label from $url" >&2
+            return 1
+        fi
+        chmod +x "$path.part"
+        mv "$path.part" "$path"
+    fi
+
+    local actual_sha256
+    actual_sha256="$(sha256sum "$path" | cut -d' ' -f1)"
+    echo "$label ($tag) SHA-256: $actual_sha256" >&2
+    if [[ -n "$expected_sha256" && "$actual_sha256" != "${expected_sha256,,}" ]]; then
+        echo "error: $label does not match the pinned SHA-256." >&2
+        echo "  expected: ${expected_sha256,,}" >&2
+        echo "  actual:   $actual_sha256" >&2
+        rm -f "$path"
+        return 1
+    fi
+    echo "$path"
+}
+
 ensure_linuxdeploy() {
-    mkdir -p "$ToolsDir"
-
-    local linuxdeploy="$ToolsDir/linuxdeploy-x86_64.AppImage"
-    if [[ ! -x "$linuxdeploy" ]]; then
-        echo "Downloading linuxdeploy..." >&2
-        curl -fsSL -o "$linuxdeploy" "$LINUXDEPLOY_URL"
-        chmod +x "$linuxdeploy"
-    fi
-
-    local qt_plugin="$ToolsDir/linuxdeploy-plugin-qt-x86_64.AppImage"
-    if [[ ! -x "$qt_plugin" ]]; then
-        echo "Downloading linuxdeploy Qt plugin..." >&2
-        curl -fsSL -o "$qt_plugin" "$LINUXDEPLOY_QT_PLUGIN_URL"
-        chmod +x "$qt_plugin"
-    fi
+    local linuxdeploy qt_plugin
+    linuxdeploy="$(fetch_tool linuxdeploy "$LINUXDEPLOY_URL" "$LINUXDEPLOY_TAG" \
+        "${LINUXDEPLOY_SHA256:-}" linuxdeploy-x86_64.AppImage)" || return 1
+    qt_plugin="$(fetch_tool "linuxdeploy Qt plugin" "$LINUXDEPLOY_QT_PLUGIN_URL" "$LINUXDEPLOY_QT_PLUGIN_TAG" \
+        "${LINUXDEPLOY_QT_PLUGIN_SHA256:-}" linuxdeploy-plugin-qt-x86_64.AppImage)" || return 1
 
     export LINUXDEPLOY_PLUGIN_QT="$qt_plugin"
     echo "$linuxdeploy"
