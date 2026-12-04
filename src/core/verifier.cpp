@@ -798,24 +798,20 @@ class ParallelDigest {
         }
 
         workers_.reserve(hashers_.size() - 1);
-        for (size_t index = 1; index < hashers_.size(); ++index) {
-            workers_.emplace_back([this, index]() { runWorker(index); });
+        try {
+            for (size_t index = 1; index < hashers_.size(); ++index) {
+                workers_.emplace_back([this, index]() { runWorker(index); });
+            }
+        } catch (...) {
+            // The destructor does not run for a throwing constructor, and
+            // destroying a joinable std::thread calls std::terminate. Stop the
+            // workers already started so a failed spawn surfaces as an error.
+            stopWorkers();
+            throw;
         }
     }
 
-    ~ParallelDigest()
-    {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stop_ = true;
-        }
-        work_.notify_all();
-        for (std::thread& worker : workers_) {
-            if (worker.joinable()) {
-                worker.join();
-            }
-        }
-    }
+    ~ParallelDigest() { stopWorkers(); }
 
     ParallelDigest(const ParallelDigest&) = delete;
     ParallelDigest& operator=(const ParallelDigest&) = delete;
@@ -857,6 +853,20 @@ class ParallelDigest {
     }
 
   private:
+    void stopWorkers()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        work_.notify_all();
+        for (std::thread& worker : workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+
     void runWorker(size_t index)
     {
         quint64 seenGeneration = 0;
