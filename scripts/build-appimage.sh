@@ -170,6 +170,10 @@ prepare_qt_plugin_scope() {
     copy_qt_plugin "imageformats/libqico.so"
     copy_qt_plugin "imageformats/libqjpeg.so"
     copy_qt_plugin "imageformats/libqsvg.so"
+    # The Qt plugin always looks for input context plugins, and the pinned
+    # release stops with an error when their directory is missing. None are
+    # shipped, as before; the directory is only there to be found empty.
+    mkdir -p "$plugin_root/platforminputcontexts"
 
     cat > "$qmake_wrapper" <<EOF
 #!/usr/bin/env bash
