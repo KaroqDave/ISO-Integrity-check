@@ -7,6 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Nothing here writes to the repository; the release workflow is the only one
+# that needs more.
+permissions:
+  contents: read
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -92,3 +97,92 @@ jobs:
           name: iso-integrity-check-appimage
           path: standalone/*.AppImage
           if-no-files-found: error
+
+  # The read path and the digests run on several threads at once, and a data
+  # race there would corrupt a checksum without failing a test. The sanitizers
+  # turn races, memory errors and undefined behaviour into failures.
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: thread
+            flags: -fsanitize=thread
+          - name: address-undefined
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=all
+    name: sanitizer (${{ matrix.name }})
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libssl-dev libxkbcommon-dev
+
+      # Kernels with 32 bits of mmap randomisation place memory where the
+      # sanitizer runtimes refuse to start ("unexpected memory mapping").
+      - name: Reduce ASLR entropy for the sanitizer runtimes
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          cache: true
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-sanitizer
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+          -DISO_BUILD_BENCH=OFF
+          "-DCMAKE_CXX_FLAGS=${{ matrix.flags }} -fno-omit-frame-pointer"
+          "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
+
+      - name: Build
+        run: cmake --build build-sanitizer --target iso-core-tests
+
+      - name: Test
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build-sanitizer --output-on-failure
+
+  # Checks only the lines a push or pull request changes, so existing code is
+  # not reformatted wholesale. The version is pinned because clang-format's
+  # output differs between releases.
+  format:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format-18
+
+      - name: Check formatting of changed lines
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No earlier commit to compare against; nothing to check."
+            exit 0
+          fi
+          if ! git clang-format-18 --binary clang-format-18 --diff "$BASE" -- '*.cpp' '*.h' > format.diff; then
+            cat format.diff
+            echo "::error::Changed lines do not match .clang-format. Run: git clang-format-18 $BASE"
+            exit 1
+          fi
+          cat format.diff
