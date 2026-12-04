@@ -34,6 +34,18 @@ class ChecksumTests : public QObject {
     void checksumFileWithBomAndCrlfIsParsed();
     void uppercaseChecksumIsNormalizedToLowercase();
     void commentAndBlankLinesAreSkipped();
+    void blake2ChecksumFileIsNotMistakenForSha512();
+    void labelledUnsupportedLineIsNotMistakenForSupportedType();
+    void digestsSectionHeadersIdentifyAlgorithms();
+    void unsupportedEntryForIsoIsReportedByName();
+    void labelContradictingLengthIsSkipped();
+    void strongAlgorithmPreferredAmongEntriesForSameFile();
+    void entryMatchReportsHowTheEntryWasChosen();
+    void openSslDgstLineIsParsed();
+    void filenameFollowedByColonIsParsed();
+    void extractChecksumAcceptsCommonPastedForms();
+    void extractChecksumRejectsUnsupportedAlgorithm();
+    void checksumAndImageFileNamesAreRecognised();
 };
 
 class VerifierTests : public QObject {
@@ -384,6 +396,268 @@ void ChecksumTests::commentAndBlankLinesAreSkipped()
     const auto parsed = parseChecksumText(text, isoPath);
     QCOMPARE(parsed.checksum, checksum);
     QCOMPARE(parsed.lineNumber, 4);
+}
+
+namespace {
+
+QString writeTextFile(const QTemporaryDir& dir, const QString& name, const QString& contents)
+{
+    const QString path = dir.path() + QLatin1Char('/') + name;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents.toUtf8()) < 0) {
+        return {};
+    }
+    return path;
+}
+
+// Runs fn and returns the message of the std::exception it throws, or an empty
+// string when it does not throw.
+template <typename Fn> QString thrownMessage(Fn&& fn)
+{
+    try {
+        fn();
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
+    return {};
+}
+
+} // namespace
+
+void ChecksumTests::blake2ChecksumFileIsNotMistakenForSha512()
+{
+    // Arch Linux publishes b2sums.txt next to sha256sums.txt. Its unlabelled
+    // 128-character lines are BLAKE2b, and reading them as SHA512 would report
+    // a perfectly good download as corrupt.
+    QTemporaryDir tempDir;
+    const QString isoPath = tempDir.path() + QStringLiteral("/archlinux-x86_64.iso");
+    const QString path = writeTextFile(
+        tempDir,
+        QStringLiteral("b2sums.txt"),
+        QStringLiteral("%1  archlinux-x86_64.iso\n").arg(QString(128, QLatin1Char('c'))));
+    QVERIFY(!path.isEmpty());
+
+    const QString message = thrownMessage([&]() { loadChecksumFile(path, isoPath); });
+    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
+    QVERIFY(message.contains(QStringLiteral("archlinux-x86_64.iso")));
+
+    // The same lines under a neutral name are still read by length, as before.
+    const QString neutralPath = writeTextFile(
+        tempDir,
+        QStringLiteral("checksums.txt"),
+        QStringLiteral("%1  archlinux-x86_64.iso\n").arg(QString(128, QLatin1Char('c'))));
+    QCOMPARE(loadChecksumFile(neutralPath, isoPath).algorithm, QStringLiteral("SHA512"));
+}
+
+void ChecksumTests::labelledUnsupportedLineIsNotMistakenForSupportedType()
+{
+    const QString blake2Line = QStringLiteral("BLAKE2b (sample.iso) = %1").arg(QString(128, QLatin1Char('d')));
+    QVERIFY(!parseChecksumLine(blake2Line, 1).has_value());
+
+    const QString sha3Line = QStringLiteral("SHA3-256 (sample.iso) = %1").arg(QString(64, QLatin1Char('e')));
+    QVERIFY(!parseChecksumLine(sha3Line, 1).has_value());
+
+    const QString message = thrownMessage([&]() { parseChecksumText(blake2Line + QLatin1Char('\n') + sha3Line); });
+    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
+    QVERIFY(message.contains(QStringLiteral("SHA3-256")));
+
+    // SHA384 has a length no supported type shares; it is still named.
+    const QString sha384Message = thrownMessage(
+        [&]() { parseChecksumText(QStringLiteral("SHA384 (x.iso) = %1").arg(QString(96, QLatin1Char('f')))); });
+    QVERIFY2(sha384Message.contains(QStringLiteral("SHA384")), qPrintable(sha384Message));
+}
+
+void ChecksumTests::digestsSectionHeadersIdentifyAlgorithms()
+{
+    // Gentoo's .DIGESTS layout: every file twice, BLAKE2b first, both 128 long.
+    QTemporaryDir tempDir;
+    const QString isoPath = tempDir.path() + QStringLiteral("/install-amd64-minimal.iso");
+    const QString blake2 = QString(128, QLatin1Char('a'));
+    const QString sha512 = QString(128, QLatin1Char('b'));
+    const QString text = QStringLiteral("# BLAKE2B HASH\n"
+                                        "%1  install-amd64-minimal.iso\n"
+                                        "# SHA512 HASH\n"
+                                        "%2  install-amd64-minimal.iso\n"
+                                        "# BLAKE2B HASH\n"
+                                        "%1  install-amd64-minimal.iso.CONTENTS.gz\n")
+                             .arg(blake2, sha512);
+
+    const auto parsed = parseChecksumText(text, isoPath);
+    QCOMPARE(parsed.algorithm, QStringLiteral("SHA512"));
+    QCOMPARE(parsed.checksum, sha512);
+    QCOMPARE(parsed.lineNumber, 4);
+
+    // An ordinary one-word comment is not taken for a header.
+    const QString commented = QStringLiteral("# Ubuntu\n%1  sample.iso\n").arg(QString(64, QLatin1Char('1')));
+    QCOMPARE(parseChecksumText(commented).algorithm, QStringLiteral("SHA256"));
+}
+
+void ChecksumTests::unsupportedEntryForIsoIsReportedByName()
+{
+    // Falling back to another file's SHA256 would end in a mismatch that hides
+    // the real problem: this ISO's only checksum is one we cannot compute.
+    QTemporaryDir tempDir;
+    const QString isoPath = tempDir.path() + QStringLiteral("/sample.iso");
+    const QString text = QStringLiteral("BLAKE2b (sample.iso) = %1\nSHA256 (other.iso) = %2\n")
+                             .arg(QString(128, QLatin1Char('a')), QString(64, QLatin1Char('b')));
+
+    const QString message = thrownMessage([&]() { parseChecksumText(text, isoPath); });
+    QVERIFY2(message.contains(QStringLiteral("sample.iso")), qPrintable(message));
+    QVERIFY(message.contains(QStringLiteral("BLAKE2B")));
+}
+
+void ChecksumTests::labelContradictingLengthIsSkipped()
+{
+    const QString checksum = QString(64, QLatin1Char('2'));
+    const QString text =
+        QStringLiteral("SHA256 (sample.iso) = %1\n%2  sample.iso\n").arg(QString(128, QLatin1Char('1')), checksum);
+
+    const auto parsed = parseChecksumText(text, QStringLiteral("/downloads/sample.iso"));
+    QCOMPARE(parsed.algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(parsed.checksum, checksum);
+    QCOMPARE(parsed.lineNumber, 2);
+}
+
+void ChecksumTests::strongAlgorithmPreferredAmongEntriesForSameFile()
+{
+    // Some checksum files list an image's MD5 and SHA1 ahead of SHA256 and SHA512.
+    const QString sha256 = QString(64, QLatin1Char('3'));
+    const QString text =
+        QStringLiteral("%1 *sample.iso\n%2 *sample.iso\n%3 *sample.iso\n%4 *sample.iso\n")
+            .arg(QString(32, QLatin1Char('1')), QString(40, QLatin1Char('2')), sha256, QString(128, QLatin1Char('4')));
+
+    const auto matched = parseChecksumText(text, QStringLiteral("/downloads/sample.iso"));
+    QCOMPARE(matched.algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(matched.checksum, sha256);
+
+    const auto withoutIso = parseChecksumText(text);
+    QCOMPARE(withoutIso.algorithm, QStringLiteral("SHA256"));
+}
+
+void ChecksumTests::entryMatchReportsHowTheEntryWasChosen()
+{
+    const QString isoPath = QStringLiteral("/downloads/sample.iso");
+    const QString named = QStringLiteral("%1  other.iso\n%2  sample.iso\n")
+                              .arg(QString(64, QLatin1Char('1')), QString(64, QLatin1Char('2')));
+
+    QCOMPARE(parseChecksumText(named, isoPath).entryMatch, EntryMatch::MatchesIso);
+    QCOMPARE(parseChecksumText(named).entryMatch, EntryMatch::NoIsoSelected);
+
+    // A renamed download: the first entry is still used, but flagged.
+    const auto renamed = parseChecksumText(named, QStringLiteral("/downloads/sample (1).iso"));
+    QCOMPARE(renamed.entryMatch, EntryMatch::OtherFile);
+    QCOMPARE(renamed.filename, QStringLiteral("other.iso"));
+    QCOMPARE(renamed.lineNumber, 1);
+
+    QCOMPARE(parseChecksumText(QString(64, QLatin1Char('5')), isoPath).entryMatch, EntryMatch::Unnamed);
+}
+
+void ChecksumTests::openSslDgstLineIsParsed()
+{
+    const QString checksum = QString(64, QLatin1Char('a'));
+    const auto parsed = parseChecksumLine(QStringLiteral("SHA2-256(sample.iso)= %1").arg(checksum), 1);
+    QVERIFY(parsed.has_value());
+    QCOMPARE(parsed->algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(parsed->filename, QStringLiteral("sample.iso"));
+    QCOMPARE(parsed->checksum, checksum);
+}
+
+void ChecksumTests::filenameFollowedByColonIsParsed()
+{
+    const QString checksum = QString(64, QLatin1Char('b'));
+    const auto parsed = parseChecksumLine(QStringLiteral("sample.iso: %1").arg(checksum), 1);
+    QVERIFY(parsed.has_value());
+    QCOMPARE(parsed->filename, QStringLiteral("sample.iso"));
+    QCOMPARE(parsed->checksum, checksum);
+}
+
+void ChecksumTests::extractChecksumAcceptsCommonPastedForms()
+{
+    const QString sha256 = QStringLiteral("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
+
+    const auto expectSha256 = [&](const QString& pasted) {
+        const auto extracted = extractChecksum(pasted);
+        QVERIFY2(extracted.has_value(), qPrintable(pasted));
+        QCOMPARE(extracted->algorithm, QStringLiteral("SHA256"));
+        QCOMPARE(extracted->checksum, sha256);
+    };
+
+    expectSha256(sha256);
+    expectSha256(QStringLiteral("  %1  ").arg(sha256.toUpper()));
+    expectSha256(QStringLiteral("%1  ubuntu-24.04-desktop-amd64.iso").arg(sha256));
+    expectSha256(QStringLiteral("%1 *ubuntu-24.04-desktop-amd64.iso").arg(sha256));
+    expectSha256(QStringLiteral("sha256:%1").arg(sha256));
+    expectSha256(QStringLiteral("SHA256: %1").arg(sha256));
+    expectSha256(QStringLiteral("SHA-256 = %1").arg(sha256));
+    expectSha256(QStringLiteral("SHA256 (ubuntu.iso) = %1").arg(sha256));
+
+    QStringList groups;
+    for (qsizetype i = 0; i < sha256.size(); i += 8) {
+        groups.append(sha256.mid(i, 8));
+    }
+    expectSha256(groups.join(QLatin1Char(' ')));
+
+    const auto labelled = extractChecksum(QStringLiteral("Checksum: %1").arg(sha256));
+    QVERIFY(labelled.has_value());
+    QVERIFY(labelled->filename.isEmpty());
+
+    // Two digests side by side are not glued into one 128-character "SHA512".
+    const auto pair = extractChecksum(QStringLiteral("%1 %2").arg(sha256, QString(64, QLatin1Char('0'))));
+    QVERIFY(pair.has_value());
+    QCOMPARE(pair->algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(pair->checksum, sha256);
+
+    QVERIFY(!extractChecksum(QString()).has_value());
+    QVERIFY(!extractChecksum(QStringLiteral("not a checksum")).has_value());
+    QVERIFY(!extractChecksum(sha256.left(50)).has_value());
+    QVERIFY(!extractChecksum(sha256 + QStringLiteral("0")).has_value());
+}
+
+void ChecksumTests::extractChecksumRejectsUnsupportedAlgorithm()
+{
+    const QString message = thrownMessage(
+        []() { extractChecksum(QStringLiteral("BLAKE2b (archlinux.iso) = %1").arg(QString(128, QLatin1Char('a')))); });
+    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
+}
+
+void ChecksumTests::checksumAndImageFileNamesAreRecognised()
+{
+    const QStringList checksumFiles = {
+        QStringLiteral("SHA256SUMS"),
+        QStringLiteral("MD5SUMS"),
+        QStringLiteral("sha256sum.txt"),
+        QStringLiteral("/downloads/ubuntu.iso.sha256"),
+        QStringLiteral("ubuntu.iso.sha256sum"),
+        QStringLiteral("b2sums.txt"),
+        QStringLiteral("CHECKSUM"),
+        QStringLiteral("Fedora-Workstation-Live-x86_64-41-1.4-CHECKSUM"),
+        QStringLiteral("CHECKSUM.SHA512-FreeBSD-14.1-RELEASE-amd64"),
+        QStringLiteral("install-amd64-minimal.iso.DIGESTS"),
+    };
+    for (const QString& name : checksumFiles) {
+        QVERIFY2(isChecksumFileName(name), qPrintable(name));
+        QVERIFY2(!isImageFileName(name), qPrintable(name));
+    }
+
+    const QStringList images = {
+        QStringLiteral("ubuntu-24.04-desktop-amd64.iso"),
+        QStringLiteral("WIN11.ISO"),
+        QStringLiteral("raspios-bookworm-arm64.img.xz"),
+        QStringLiteral("haos_ova-13.2.qcow2"),
+        QStringLiteral("install.esd"),
+        QStringLiteral("/downloads/ISO-Integrity-Check-1.4.0.zip"),
+    };
+    for (const QString& name : images) {
+        QVERIFY2(isImageFileName(name), qPrintable(name));
+        QVERIFY2(!isChecksumFileName(name), qPrintable(name));
+    }
+
+    // A detached signature is neither.
+    QVERIFY(!isChecksumFileName(QStringLiteral("SHA256SUMS.gpg")));
+    QVERIFY(!isImageFileName(QStringLiteral("SHA256SUMS.gpg")));
+    QVERIFY(!isChecksumFileName(QStringLiteral("notes.pdf")));
+
+    QVERIFY(imageFileNameFilters().contains(QStringLiteral("*.iso")));
 }
 
 void VerifierTests::mismatchIsReported()
