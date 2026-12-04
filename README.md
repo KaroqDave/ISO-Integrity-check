@@ -221,7 +221,7 @@ CMAKE_PREFIX_PATH=/path/to/Qt/6.x/gcc_64 ./scripts/build-appimage.sh
 This creates `standalone/ISO-Integrity-Check-<version>-x86_64.AppImage`.
 The script uses `build-linux/` by default so it does not reuse or overwrite a Windows CMake cache in `build/`.
 
-linuxdeploy and its Qt plugin are downloaded on first use and cached. The script prints the SHA-256 of each tool it uses. To pin them, set `LINUXDEPLOY_TAG` and `LINUXDEPLOY_QT_PLUGIN_TAG` to release tags (the default is `continuous`), and `LINUXDEPLOY_SHA256` and `LINUXDEPLOY_QT_PLUGIN_SHA256` to the expected hashes. A tool that does not match is deleted and the build stops.
+linuxdeploy and its Qt plugin are downloaded on first use and cached. Both are pinned to a dated release and its SHA-256, set at the top of the script. A tool that does not match is deleted and the build stops. To use other releases, set `LINUXDEPLOY_TAG` and `LINUXDEPLOY_QT_PLUGIN_TAG` (`continuous` for the latest builds), and `LINUXDEPLOY_SHA256` and `LINUXDEPLOY_QT_PLUGIN_SHA256` to have them checked. The script prints the SHA-256 of each tool it uses.
 
 AppImage packaging also needs `curl`, `libfuse2`, and either `librsvg2-bin` (`rsvg-convert`) or ImageMagick (`convert`). On a fresh clone, Git should preserve the executable bit for `scripts/build-appimage.sh`; if your filesystem strips it, run `chmod +x ./scripts/build-appimage.sh` once. The script disables linuxdeploy's strip step by default because older bundled `strip` binaries can fail on modern rolling-release distro libraries.
 

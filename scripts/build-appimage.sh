@@ -13,25 +13,44 @@
 #   TOOLS_DIR          Where linuxdeploy tools are cached (default: $HOME/.cache/iso-integrity-check-tools)
 #   NO_STRIP           Disable linuxdeploy stripping (default: true; avoids .relr.dyn issues on rolling distros)
 #
-# Pinning the packaging tools (recommended for release builds):
-#   LINUXDEPLOY_TAG               linuxdeploy release tag (default: continuous)
-#   LINUXDEPLOY_QT_PLUGIN_TAG     linuxdeploy-plugin-qt release tag (default: continuous)
+# Packaging tools (pinned by default, see below):
+#   LINUXDEPLOY_TAG               linuxdeploy release tag
+#   LINUXDEPLOY_QT_PLUGIN_TAG     linuxdeploy-plugin-qt release tag
 #   LINUXDEPLOY_SHA256            Expected SHA-256 of linuxdeploy-x86_64.AppImage
 #   LINUXDEPLOY_QT_PLUGIN_SHA256  Expected SHA-256 of linuxdeploy-plugin-qt-x86_64.AppImage
 #
 # linuxdeploy copies these tools' output straight into the shipped AppImage, so
-# a tampered download would end up in every release. When a SHA-256 is given,
-# the tool is refused unless it matches, cached copies included. Either way the
-# script prints the SHA-256 of the tools it used, so a release build's log
-# records exactly what packaged it, and those values can be pinned here.
+# a tampered download would end up in every release. Each tool is pinned to a
+# dated release and refused unless it matches that release's SHA-256, cached
+# copies included. Another tag, such as continuous, can be chosen with the
+# variables above; it is only checked if its SHA-256 is given too. Either way
+# the script prints the SHA-256 of the tools it used, so a build's log records
+# exactly what packaged it.
 
 set -euo pipefail
 # Bash clears -e inside $(...), which is how the helpers below hand back their
 # results; without this a failed download would carry on with an empty path.
 shopt -s inherit_errexit
 
-readonly LINUXDEPLOY_TAG="${LINUXDEPLOY_TAG:-continuous}"
-readonly LINUXDEPLOY_QT_PLUGIN_TAG="${LINUXDEPLOY_QT_PLUGIN_TAG:-continuous}"
+# To move a pin, take the newest dated tag from the tool's GitHub releases page
+# (not continuous, which is rebuilt in place) and the SHA-256 this script
+# prints for it, and check that against the digest the page lists, where it
+# lists one.
+readonly PinnedLinuxdeployTag="1-alpha-20251107-1"
+readonly PinnedLinuxdeploySha256="c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
+readonly PinnedQtPluginTag="1-alpha-20250213-1"
+readonly PinnedQtPluginSha256="15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724"
+
+readonly LINUXDEPLOY_TAG="${LINUXDEPLOY_TAG:-$PinnedLinuxdeployTag}"
+readonly LINUXDEPLOY_QT_PLUGIN_TAG="${LINUXDEPLOY_QT_PLUGIN_TAG:-$PinnedQtPluginTag}"
+# A pinned SHA-256 belongs to its tag alone: with another tag it would refuse
+# every download.
+if [[ "$LINUXDEPLOY_TAG" == "$PinnedLinuxdeployTag" ]]; then
+    : "${LINUXDEPLOY_SHA256:=$PinnedLinuxdeploySha256}"
+fi
+if [[ "$LINUXDEPLOY_QT_PLUGIN_TAG" == "$PinnedQtPluginTag" ]]; then
+    : "${LINUXDEPLOY_QT_PLUGIN_SHA256:=$PinnedQtPluginSha256}"
+fi
 readonly LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/linuxdeploy-x86_64.AppImage"
 readonly LINUXDEPLOY_QT_PLUGIN_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/${LINUXDEPLOY_QT_PLUGIN_TAG}/linuxdeploy-plugin-qt-x86_64.AppImage"
 
@@ -70,13 +89,10 @@ get_project_version() {
 }
 
 # Downloads a packaging tool once into the cache, checks it against an expected
-# SHA-256 when one is given, and prints the path. The tag is part of the cached
-# name so that changing the pin fetches the new version instead of reusing the
-# old one.
+# SHA-256 when one is given, and prints the path.
 fetch_tool() {
-    local label="$1" url="$2" tag="$3" expected_sha256="$4" file_name="$5"
-    local path="$ToolsDir/$tag/$file_name"
-    mkdir -p "$ToolsDir/$tag"
+    local label="$1" url="$2" tag="$3" expected_sha256="$4" path="$5"
+    mkdir -p "$(dirname "$path")"
 
     if [[ ! -x "$path" ]]; then
         echo "Downloading $label ($tag)..." >&2
@@ -94,7 +110,9 @@ fetch_tool() {
     local actual_sha256
     actual_sha256="$(sha256sum "$path" | cut -d' ' -f1)"
     echo "$label ($tag) SHA-256: $actual_sha256" >&2
-    if [[ -n "$expected_sha256" && "$actual_sha256" != "${expected_sha256,,}" ]]; then
+    if [[ -z "$expected_sha256" ]]; then
+        echo "warning: $label ($tag) is not pinned, so its SHA-256 was not checked." >&2
+    elif [[ "$actual_sha256" != "${expected_sha256,,}" ]]; then
         echo "error: $label does not match the pinned SHA-256." >&2
         echo "  expected: ${expected_sha256,,}" >&2
         echo "  actual:   $actual_sha256" >&2
@@ -104,14 +122,17 @@ fetch_tool() {
     echo "$path"
 }
 
+# linuxdeploy finds "--plugin qt" by looking next to itself, so both tools are
+# kept in one directory. It is named after both tags, so changing either pin
+# fetches afresh instead of reusing what an earlier pin left there.
 ensure_linuxdeploy() {
-    local linuxdeploy qt_plugin
+    local tools_dir="$ToolsDir/linuxdeploy-$LINUXDEPLOY_TAG+qt-$LINUXDEPLOY_QT_PLUGIN_TAG"
+    local linuxdeploy
     linuxdeploy="$(fetch_tool linuxdeploy "$LINUXDEPLOY_URL" "$LINUXDEPLOY_TAG" \
-        "${LINUXDEPLOY_SHA256:-}" linuxdeploy-x86_64.AppImage)" || return 1
-    qt_plugin="$(fetch_tool "linuxdeploy Qt plugin" "$LINUXDEPLOY_QT_PLUGIN_URL" "$LINUXDEPLOY_QT_PLUGIN_TAG" \
-        "${LINUXDEPLOY_QT_PLUGIN_SHA256:-}" linuxdeploy-plugin-qt-x86_64.AppImage)" || return 1
+        "${LINUXDEPLOY_SHA256:-}" "$tools_dir/linuxdeploy-x86_64.AppImage")" || return 1
+    fetch_tool "linuxdeploy Qt plugin" "$LINUXDEPLOY_QT_PLUGIN_URL" "$LINUXDEPLOY_QT_PLUGIN_TAG" \
+        "${LINUXDEPLOY_QT_PLUGIN_SHA256:-}" "$tools_dir/linuxdeploy-plugin-qt-x86_64.AppImage" > /dev/null || return 1
 
-    export LINUXDEPLOY_PLUGIN_QT="$qt_plugin"
     echo "$linuxdeploy"
 }
 
