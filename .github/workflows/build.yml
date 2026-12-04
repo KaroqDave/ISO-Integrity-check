@@ -155,34 +155,23 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build-sanitizer --output-on-failure
 
-  # Checks only the lines a push or pull request changes, so existing code is
-  # not reformatted wholesale. The version is pinned because clang-format's
-  # output differs between releases.
+  # Checks every source file against .clang-format. The version is pinned
+  # because clang-format's output differs between releases.
   format:
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
 
       - name: Install clang-format
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-format-18
 
-      - name: Check formatting of changed lines
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+      - name: Check formatting
         run: |
-          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            echo "No earlier commit to compare against; nothing to check."
-            exit 0
-          fi
-          if ! git clang-format-18 --binary clang-format-18 --diff "$BASE" -- '*.cpp' '*.h' > format.diff; then
-            cat format.diff
-            echo "::error::Changed lines do not match .clang-format. Run: git clang-format-18 $BASE"
+          if ! git ls-files -z '*.cpp' '*.h' | xargs -0 clang-format-18 --dry-run --Werror; then
+            echo "::error::Source files do not match .clang-format. Run: git ls-files -z '*.cpp' '*.h' | xargs -0 clang-format-18 -i"
             exit 1
           fi
-          cat format.diff

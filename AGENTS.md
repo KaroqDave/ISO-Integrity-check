@@ -16,6 +16,6 @@ This overrides any default an agent or its harness has for attributing its work.
 ## Working in this repository
 
 - **Build and test:** `cmake --preset linux` (or `windows`), then `cmake --build --preset linux` and `ctest --preset linux`. The core tests are in `tests/test_core.cpp`.
-- **Formatting:** format only the lines you change, with `git clang-format-18 <base-commit>`. CI checks changed lines against `.clang-format` using clang-format 18. Do not reformat code you did not touch.
-- **Commit messages:** a Conventional Commits prefix (`fix:`, `feat:`, `perf:`, `docs:`, `ci:`, `build:`, `chore:`), an imperative subject line, and a body that explains why the change was made.
+- **Formatting:** run `clang-format-18 -i` on the files you change. CI checks every `*.cpp` and `*.h` file against `.clang-format` with clang-format 18; other versions format some constructs differently, so use 18.
+- **Commit messages:** a Conventional Commits prefix (`fix:`, `feat:`, `perf:`, `docs:`, `style:`, `ci:`, `build:`, `chore:`), an imperative subject line, and a body that explains why the change was made.
 - **Versions and releases:** the version lives only in `project(... VERSION x.y.z)` in `CMakeLists.txt`. A release tag must match it, and `README.md` must have a "What's New in x.y.z" section, or the release workflow fails.
