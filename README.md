@@ -13,23 +13,27 @@ Built with C++ and Qt 6, with a matching headless CLI for scripting.
 
 ![ISO Integrity Check](docs/screenshot.png)
 
-## What's New in 1.4.0
+## What's New in 1.5.0
 
-- **Several hash types now cost about as much as the slowest one.** Each digest runs on its own core, so a run is bounded by the slowest algorithm rather than the sum of them all. On a 4 GiB ISO, SHA256 + SHA512 is about 1.3x quicker than 1.3.1 and all four types about 2.7x. Auto with no checksum pasted computes SHA256 and SHA512 for roughly the price of SHA512 alone.
+- **BLAKE2b and SHA3 checksums are no longer mistaken for SHA512 and SHA256.** They have the same lengths, so 1.4.0 checked Arch Linux's `b2sums.txt` as SHA512 and reported a mismatch for a perfectly good download. Labels, section headers and the checksum file's name are now read, and a checksum of a type the app cannot compute is reported by name, with a pointer to the SHA256 or SHA512 one instead.
+- **More checksum files import.** The `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, Gentoo's `.DIGESTS`, and `openssl dgst` output, alongside `SHA256SUMS` and the rest. Where a file lists several checksums for the ISO, SHA256 or SHA512 is used ahead of SHA1 and MD5.
+- **No more silent fallback to another file's line.** A checksum file imported before the ISO is chosen is matched again once it is. When the file has no line for the ISO — a download saved as `ubuntu (1).iso`, say — the app and the CLI tell you which line they used instead.
+- **Paste the whole line.** `<hash>  file.iso`, `SHA256: <hash>` and digests written in groups are taken as they appear on download pages, in the app and in the CLI's `--expected`.
+- **Disk images other than ISOs** — `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and more — can be dropped in, and **Browse...** can pick any file.
+- **Verifiable downloads.** Each release now comes with a `SHA256SUMS` file and build provenance for the Windows zip and the AppImage. See [Verifying your download](#verifying-your-download).
+
+Hash values, and how fast they are computed, are unchanged.
+
+See the [full release notes](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest) for everything else.
+
+### Previously, in 1.4.0
+
+- **Several hash types cost about as much as the slowest one.** Each digest runs on its own core, so a run is bounded by the slowest algorithm rather than the sum of them all. On a 4 GiB ISO, SHA256 + SHA512 is about 1.3x quicker than 1.3.1 and all four types about 2.7x. Auto with no checksum pasted computes SHA256 and SHA512 for roughly the price of SHA512 alone.
 - **A quicker read path.** Read buffers are reused instead of reallocated for every chunk, and more of the file is kept in flight ahead of the digests. Worth a few percent on a single hash type, on top of the above.
 - **New option: bypass the system file cache.** Under **Options** in the app, or `--unbuffered` on the CLI. Verifying a large ISO normally fills the operating system's cache with several gigabytes that will never be read again, pushing out whatever else was in it. This reads past that cache instead. It is slightly slower for a file that is still cached — the usual case right after a download — so it is off by default. See [Performance](#performance).
 - **New `iso-hash-bench` tool** for anyone building from source, reporting whether hashing on a given machine and drive is limited by the disk or by the digest.
 
 Hash values are unchanged, and so is everything about how verification behaves. This release is about how long it takes.
-
-See the [full release notes](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest) for everything else.
-
-### Previously, in 1.3.1
-
-- **Auto is now the default hash type.** Nothing to choose before verifying: paste the vendor's checksum and the app works out which algorithm it belongs to.
-- **Auto computes one digest, not four.** Every hash type has a distinct checksum length, so a pasted checksum identifies its algorithm outright — 1.3.0 hashed all four anyway. Verifying under Auto is as fast as picking the type by hand, which for a large ISO is roughly four times quicker than 1.3.0.
-- **With no checksum pasted, Auto computes SHA256 and SHA512** in a single read, so a checksum pasted after the run usually verifies straight from the cache.
-- **Behaviour change from 1.3.0:** switching the hash type after a run is no longer always instant. Auto computes only what it needs, so a type it skipped requires a fresh run. Types computed earlier stay cached for as long as the file is unchanged.
 
 ## Features
 
@@ -76,7 +80,7 @@ The AppImage works on Ubuntu 22.04+, Fedora, Arch, and other recent x86_64 distr
 
 ### Verifying your download
 
-Releases after 1.4.0 include a `SHA256SUMS` file. Check a download against it with `sha256sum -c SHA256SUMS --ignore-missing`, or with this app itself once you have a copy you trust.
+From 1.5.0, each release includes a `SHA256SUMS` file. Check a download against it with `sha256sum -c SHA256SUMS --ignore-missing`, or with this app itself once you have a copy you trust.
 
 A checksum published next to the download only proves the file arrived intact. To also prove it was built by this repository's release workflow, from the tagged source, check its build provenance with the [GitHub CLI](https://cli.github.com/):
 
