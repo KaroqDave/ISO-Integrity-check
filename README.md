@@ -35,9 +35,11 @@ See the [full release notes](https://github.com/KaroqDave/ISO-Integrity-check/re
 
 - **Auto hash type**, selected by default, that identifies the algorithm from the length of the checksum you pasted and computes just that one — as fast as picking the type by hand, without needing to know which the vendor used. With no checksum pasted it computes SHA256 and SHA512 in one read, so one pasted afterwards usually verifies without a second pass.
 - **Cancellable verification** that runs off the UI thread, with live progress, throughput, and an estimated time remaining for large ISO files.
-- **Smart checksum input**: pasted checksums are validated as you type, the algorithm is auto-detected from the checksum length, and mismatches highlight all differing characters in a side-by-side comparison panel below the result.
-- **Import checksum files** in plain, GNU, and BSD styles (`*.sha256`, `*.sha512`, `*.sha1`, `*.md5`, `*.txt`, `*SUMS`), automatically picking the line that matches the selected ISO.
-- **Drag and drop** an ISO or checksum file straight onto the matching section.
+- **Smart checksum input**: pasted checksums are validated as you type, the algorithm is auto-detected from the checksum length, and mismatches highlight all differing characters in a side-by-side comparison panel below the result. Paste a whole line straight from a download page (`<hash>  file.iso`, `SHA256: <hash>`, a digest split into groups) and the checksum is taken out of it.
+- **Import checksum files** in plain, GNU, BSD, and `openssl dgst` styles: `SHA256SUMS`, `*.sha256`, `*.sha512`, `*.sha1`, `*.md5`, `*.txt`, the `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, and `.DIGESTS` files. The line for the selected ISO is picked automatically, even if you import before choosing the ISO, and you are warned when the file has no line for it.
+- **Never mistakes an unsupported checksum for a supported one.** BLAKE2b (Arch Linux's `b2sums.txt`) and SHA3 checksums have the same lengths as SHA512 and SHA256. Labels, section headers and file names are read so these are reported as unsupported instead of failing as a bogus mismatch.
+- **ISO and other disk images**: `.iso`, `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and other image and archive formats can be dropped in, and any file at all can be picked with **Browse...**.
+- **Drag and drop** an image or checksum file straight onto the matching section.
 - **SHA256, SHA512, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback. Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
 - **Light, dark, and system themes**, and it remembers your window, theme, last-used folders, and cache preference between runs.
 - **Headless CLI** (`iso-integrity-check-cli`) that shares the same core for scripting and automation.
@@ -70,6 +72,16 @@ The AppImage works on Ubuntu 22.04+, Fedora, Arch, and other recent x86_64 distr
 ```bash
 ./ISO-Integrity-Check-*-x86_64.AppImage --appimage-extract
 ./squashfs-root/AppRun
+```
+
+### Verifying your download
+
+Releases after 1.4.0 include a `SHA256SUMS` file. Check a download against it with `sha256sum -c SHA256SUMS --ignore-missing`, or with this app itself once you have a copy you trust.
+
+A checksum published next to the download only proves the file arrived intact. To also prove it was built by this repository's release workflow, from the tagged source, check its build provenance with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify ISO-Integrity-Check-<version>-x86_64.AppImage --repo KaroqDave/ISO-Integrity-check
 ```
 
 ## Build From Source
@@ -174,6 +186,8 @@ Exit codes: `0` = match or hash-only success, `1` = mismatch, `2` = error.
 
 On mismatch, the CLI prints `MISMATCH:` and the computed hash. Per-character diff highlighting and position summaries are GUI-only.
 
+`--expected` takes a checksum in any of the forms a download page shows it: the bare digest, a whole `<hash>  <file>` line, `SHA256: <hash>`, or `SHA256 (file) = <hash>`. When `--checksum-file` has no line naming the `--file` ISO (a renamed download, for example), the first entry is used as before and a warning naming it is printed on stderr.
+
 ## Standalone Build (Export For Distribution)
 
 ### Windows
@@ -202,6 +216,8 @@ CMAKE_PREFIX_PATH=/path/to/Qt/6.x/gcc_64 ./scripts/build-appimage.sh
 
 This creates `standalone/ISO-Integrity-Check-<version>-x86_64.AppImage`.
 The script uses `build-linux/` by default so it does not reuse or overwrite a Windows CMake cache in `build/`.
+
+linuxdeploy and its Qt plugin are downloaded on first use and cached. The script prints the SHA-256 of each tool it uses. To pin them, set `LINUXDEPLOY_TAG` and `LINUXDEPLOY_QT_PLUGIN_TAG` to release tags (the default is `continuous`), and `LINUXDEPLOY_SHA256` and `LINUXDEPLOY_QT_PLUGIN_SHA256` to the expected hashes. A tool that does not match is deleted and the build stops.
 
 AppImage packaging also needs `curl`, `libfuse2`, and either `librsvg2-bin` (`rsvg-convert`) or ImageMagick (`convert`). On a fresh clone, Git should preserve the executable bit for `scripts/build-appimage.sh`; if your filesystem strips it, run `chmod +x ./scripts/build-appimage.sh` once. The script disables linuxdeploy's strip step by default because older bundled `strip` binaries can fail on modern rolling-release distro libraries.
 
@@ -242,27 +258,37 @@ SHA1 and MD5 are included for older ISO sources, but they are not considered str
 
 The app can import common checksum files such as:
 
-- `.sha256`
-- `.sha512`
-- `.sha1`
-- `.md5`
+- `SHA256SUMS`, `SHA512SUMS`, `MD5SUMS` and other `*SUMS` / `*sum` files
+- `.sha256`, `.sha512`, `.sha1`, `.md5`, and their `.sha256sum` spellings
 - `.txt`
-- `*SUMS`
+- `CHECKSUM` files (Fedora, Rocky Linux, AlmaLinux, CentOS Stream) and FreeBSD's `CHECKSUM.SHA512-*`
+- `.DIGESTS` files (Gentoo)
 
-It supports plain checksum files, GNU-style files, and BSD-style files:
+Any other file can still be picked with **Import checksum file...** under "All files"; its contents decide whether it is usable.
+
+It supports plain checksum files, GNU-style files, BSD-style files, and `openssl dgst` output, including clear-signed files:
 
 ```text
 f2ca1bb6c7e907d06dafe4687e579fce  example.iso
 f2ca1bb6c7e907d06dafe4687e579fce *example.iso
 SHA256 (example.iso) = f2ca1bb6c7e907d06dafe4687e579fce
+SHA2-256(example.iso)= f2ca1bb6c7e907d06dafe4687e579fce
 ```
 
-If a checksum file contains multiple entries, the app prefers the line matching the selected ISO filename. If no filename matches, it uses the first supported checksum it finds. Checksum files larger than 1 MB are rejected.
+Choosing the entry:
+
+- The line naming the selected ISO wins. If it is listed under several algorithms, SHA256 or SHA512 is preferred over SHA1 or MD5.
+- If no line names it, the first entry is used, and the app says so, naming the file that entry is for. That usually means the download was renamed.
+- Importing before choosing the ISO is fine: as long as the expected checksum has not been edited, the file is read again for the ISO's own line when you choose it.
+
+Unsupported algorithms are recognised rather than misread. A `BLAKE2b (file) = ...` or `SHA3-256 (file) = ...` label, a `# BLAKE2B HASH` section header, or a file named like `b2sums.txt` marks its checksums as ones this app cannot compute. You get a message saying so, instead of a false mismatch against SHA512 or SHA256 of the same length.
+
+Checksum files larger than 1 MB are rejected.
 
 ## How To Use
 
-1. Click **Browse...** and select an `.iso` file, or drag and drop an ISO onto the ISO file section.
-2. Paste the expected checksum from the vendor's download page, or click **Import checksum file...** (dragging a checksum file onto the verification input section works too).
+1. Click **Browse...** and select an `.iso` file or other disk image, or drag and drop one onto the ISO file section.
+2. Paste the expected checksum from the vendor's download page, or click **Import checksum file...** (dragging a checksum file onto the verification input section works too). A whole line copied from a checksum list is fine; the checksum is taken out of it.
 3. Click **Calculate / Verify**.
 
 The hash type starts on **Auto**, so step 2 does not require knowing whether the vendor published SHA256 or SHA512 — Auto detects it from the checksum you pasted, at no cost over picking the type yourself.
@@ -271,13 +297,15 @@ While verification runs, the button changes to **Cancel** so you can stop a long
 
 ### Choosing a hash type
 
-**Auto** identifies the hash type from the length of the expected checksum — every type has a distinct one — and computes only that type. Verifying under Auto therefore costs exactly what selecting the type by hand costs: one digest, one read. You save the step of knowing whether the vendor published SHA256 or SHA512, not any speed.
+**Auto** identifies the hash type from the length of the expected checksum — every supported type has a distinct one — and computes only that type. Verifying under Auto therefore costs exactly what selecting the type by hand costs: one digest, one read. You save the step of knowing whether the vendor published SHA256 or SHA512, not any speed.
 
 With no checksum pasted there is nothing to identify, so Auto computes SHA256 and SHA512 in a single read. That second digest is a hedge: a checksum pasted after the run usually verifies straight from the cache rather than re-reading a multi-gigabyte file.
 
 Switching to a hash type the run did not compute needs a fresh run. Digests accumulate across runs for as long as the file is unchanged, so a type computed earlier stays instant to switch back to.
 
 With a specific type selected, changing it clears the computed field rather than relabelling the old digest, since a hash from one algorithm must never be displayed under another's name.
+
+A pasted 128-character checksum is read as SHA512, but BLAKE2b checksums are 128 characters too. If one of those is pasted, the result is a mismatch, and the app points this out. Imported files do not have this problem, because their labels and names are checked.
 
 ### When the checksums differ
 
