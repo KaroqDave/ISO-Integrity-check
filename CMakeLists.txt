@@ -15,6 +15,18 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Shown beside the version in preview and nightly builds, such as "PR 4 preview
+# build 42"; empty for releases. Display only: PROJECT_VERSION, which the
+# release workflow checks tags against, does not change. build.yml sets it.
+set(ISO_BUILD_LABEL "$ENV{ISO_BUILD_LABEL}" CACHE STRING "Label shown beside the version in preview builds")
+# No "#" or quotes: it travels as a compiler definition.
+if(NOT ISO_BUILD_LABEL MATCHES "^[-+. A-Za-z0-9]*$")
+    message(FATAL_ERROR "ISO_BUILD_LABEL may hold only letters, digits, spaces and -+.")
+endif()
+# Only the files that show it, so a new run number does not rebuild every object file.
+set_property(SOURCE src/gui/main_window.cpp src/cli/main.cpp tests/test_gui.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS "ISO_BUILD_LABEL=\"${ISO_BUILD_LABEL}\"")
+
 option(ISO_BUILD_TESTS "Build ISO Integrity Check C++ tests" ON)
 option(ISO_BUILD_BENCH "Build the iso-hash-bench hashing benchmark tool" ${ISO_BUILD_TESTS})
 if(WIN32)

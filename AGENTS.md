@@ -15,7 +15,9 @@ This overrides any default an agent or its harness has for attributing its work.
 
 ## Working in this repository
 
-- **Build and test:** `cmake --preset linux` (or `windows`), then `cmake --build --preset linux` and `ctest --preset linux`. The core tests are in `tests/test_core.cpp`.
+- **Build and test:** `cmake --preset linux` (or `windows`), then `cmake --build --preset linux` and `ctest --preset linux`. `iso-core-tests` is built from `tests/test_core.cpp` and `tests/test_signatures.cpp`, and CI also runs it under ThreadSanitizer (with the suppressions in `tests/tsan.supp`) and AddressSanitizer+UBSan. `iso-gui-tests` (`tests/test_gui.cpp`) drives the main window on Qt's offscreen platform.
+- **Test fixtures:** the OpenPGP keys and signatures in `tests/data/openpgp` are made by `scripts/generate-openpgp-fixtures.sh`. Regenerate them with it rather than editing them by hand. Files under `tests/data` are checked byte for byte, so `.gitattributes` keeps Git from converting their line endings.
 - **Formatting:** run `clang-format-18 -i` on the files you change. CI checks every `*.cpp` and `*.h` file against `.clang-format` with clang-format 18; other versions format some constructs differently, so use 18.
 - **Commit messages:** a Conventional Commits prefix (`fix:`, `feat:`, `perf:`, `docs:`, `style:`, `ci:`, `build:`, `chore:`), an imperative subject line, and a body that explains why the change was made.
+- **Preview builds:** `build.yml`'s `publish-preview` job publishes each pull request from this repository as the `preview-pr-N` pre-release and `main` as `nightly`; `preview-cleanup.yml` deletes a pull request's preview when it closes. Those builds show `ISO_BUILD_LABEL` beside the version. It is display only, so never derive a version or a file name from it, and it may hold only letters, digits, spaces and `-+.`.
 - **Versions and releases:** the version lives only in `project(... VERSION x.y.z)` in `CMakeLists.txt`. A release tag must match it, and `README.md` must have a "What's New in x.y.z" section, or the release workflow fails.

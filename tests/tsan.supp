@@ -1,0 +1,15 @@
+# ThreadSanitizer suppressions for the sanitizer job in .github/workflows/build.yml.
+#
+# QTestLib runs a watchdog thread while it runs each test class. At the end of
+# the class it wakes the watchdog, waits for it to finish, and then destroys
+# the watchdog and its QWaitCondition. Qt orders those steps with its own
+# futex-based mutexes, which are not built with ThreadSanitizer and so are
+# invisible to it, and on a loaded machine it reports the teardown as races
+# with the finished watchdog thread.
+#
+# Both rules are narrow. Nothing in this project uses QWaitCondition, and
+# QTest::qRun only appears in a stack when it frees or touches memory itself,
+# as with the watchdog; test functions are entered through Qt's slot
+# invocation, so a race in them is still reported.
+race:QWaitCondition::~QWaitCondition
+race:QTest::qRun

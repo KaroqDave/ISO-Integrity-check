@@ -29,6 +29,13 @@
 
 #include <memory>
 
+#ifndef ISO_APP_VERSION
+#define ISO_APP_VERSION "0.0.0-dev"
+#endif
+#ifndef ISO_BUILD_LABEL
+#define ISO_BUILD_LABEL ""
+#endif
+
 namespace {
 
 constexpr int RunTimeoutMs = 20000;
@@ -139,6 +146,7 @@ class MainWindowTests : public QObject {
     void cosignKeyAddedAfterVerifyAnswersFromTheCache();
     void cosignSignatureByAnotherKeyIsNotConfirmed();
     void droppedIsoSignatureIsUsedForARenamedDownload();
+    void previewBuildIsNamedInTheTitleAndAbout();
 
   private:
     void openWindow();
@@ -737,6 +745,35 @@ void MainWindowTests::droppedIsoSignatureIsUsedForARenamedDownload()
 
     clickVerifyAndWait();
     QVERIFY2(statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+}
+
+// CI builds pull requests and main with a label ("PR 4 preview build 42"), and a
+// release has none. Whichever this binary was built with, the title and About
+// say so, so a preview's result is never taken for a release's.
+void MainWindowTests::previewBuildIsNamedInTheTitleAndAbout()
+{
+    openWindow();
+    const QString label = QStringLiteral(ISO_BUILD_LABEL);
+    const QString version = QStringLiteral(ISO_APP_VERSION);
+    QCOMPARE(
+        window_->windowTitle(),
+        label.isEmpty() ? QStringLiteral("ISO Integrity Check")
+                        : QStringLiteral("ISO Integrity Check (%1)").arg(label));
+
+    QPushButton* about = nullptr;
+    for (QPushButton* button : window_->findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("About")) {
+            about = button;
+        }
+    }
+    QVERIFY(about);
+    QString shown;
+    answerNextMessageBox(QStringLiteral("OK"), &shown);
+    about->click();
+    const QString heading = label.isEmpty() ? QStringLiteral("ISO Integrity Check %1").arg(version)
+                                            : QStringLiteral("ISO Integrity Check %1 (%2)").arg(version, label);
+    QVERIFY2(shown.startsWith(heading + QLatin1Char('\n')), qPrintable(shown));
+    QCOMPARE(shown.contains(QStringLiteral("This is a preview build")), !label.isEmpty());
 }
 
 int main(int argc, char* argv[])

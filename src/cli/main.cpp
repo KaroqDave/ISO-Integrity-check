@@ -16,6 +16,10 @@
 #ifndef ISO_APP_VERSION
 #define ISO_APP_VERSION "0.0.0-dev"
 #endif
+// Set for preview and nightly builds ("PR 4 preview build 42"), empty for a release.
+#ifndef ISO_BUILD_LABEL
+#define ISO_BUILD_LABEL ""
+#endif
 
 namespace {
 
@@ -280,7 +284,11 @@ int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("iso-integrity-check-cli"));
-    QCoreApplication::setApplicationVersion(QStringLiteral(ISO_APP_VERSION));
+    // --version names a preview build, so a result from one is never taken for a release's.
+    const QString buildLabel = QStringLiteral(ISO_BUILD_LABEL);
+    QCoreApplication::setApplicationVersion(
+        buildLabel.isEmpty() ? QStringLiteral(ISO_APP_VERSION)
+                             : QStringLiteral("%1 (%2)").arg(QStringLiteral(ISO_APP_VERSION), buildLabel));
 
     const CliOptions options = parseOptions(app);
     QTextStream err(stderr);
