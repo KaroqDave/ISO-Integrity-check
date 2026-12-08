@@ -62,6 +62,14 @@ endif()
 set(ISO_CORE_SOURCES
     src/core/checksum.cpp
     src/core/checksum.h
+    src/core/discovery.cpp
+    src/core/discovery.h
+    src/core/openpgp.cpp
+    src/core/openpgp.h
+    src/core/public_key_crypto.cpp
+    src/core/public_key_crypto.h
+    src/core/signatures.cpp
+    src/core/signatures.h
     src/core/verifier.cpp
     src/core/verifier.h
 )
@@ -74,6 +82,8 @@ set(ISO_GUI_SOURCES
     src/gui/main_window.h
     src/gui/theme.cpp
     src/gui/theme.h
+    src/gui/trusted_keys_dialog.cpp
+    src/gui/trusted_keys_dialog.h
     src/gui/verification_controller.cpp
     src/gui/verification_controller.h
     resources/resources.qrc
@@ -150,8 +160,10 @@ if(ISO_BUILD_TESTS)
     add_executable(iso-core-tests
         ${ISO_CORE_SOURCES}
         tests/test_core.cpp
+        tests/test_signatures.cpp
     )
     target_include_directories(iso-core-tests PRIVATE src)
+    target_compile_definitions(iso-core-tests PRIVATE ISO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     target_link_libraries(iso-core-tests PRIVATE Qt6::Core Qt6::Test)
     if(ISO_HAS_OPENSSL)
         target_link_libraries(iso-core-tests PRIVATE OpenSSL::Crypto)
@@ -177,7 +189,9 @@ if(ISO_BUILD_TESTS)
     )
     target_include_directories(iso-gui-tests PRIVATE src)
     target_link_libraries(iso-gui-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::Test)
-    target_compile_definitions(iso-gui-tests PRIVATE ISO_APP_VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(iso-gui-tests PRIVATE
+        ISO_APP_VERSION="${PROJECT_VERSION}"
+        ISO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     if(ISO_HAS_OPENSSL)
         target_link_libraries(iso-gui-tests PRIVATE OpenSSL::Crypto)
         target_compile_definitions(iso-gui-tests PRIVATE ISO_HAS_OPENSSL)

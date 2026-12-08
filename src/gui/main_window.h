@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/checksum.h"
+#include "core/signatures.h"
 #include "core/verifier.h"
 #include "gui/app_settings.h"
 #include "gui/theme.h"
@@ -73,6 +74,22 @@ class MainWindow : public QMainWindow {
         const QString& sourceName,
         const QList<iso::ParsedChecksum>& unsupported = {});
     std::optional<iso::ParsedChecksum> currentImportedChecksum() const;
+    // Remembers the file the imported listing was read from, and checks its
+    // signature. `discovered` marks one found next to the ISO rather than
+    // chosen, which a later ISO it does not list replaces.
+    void setListingFile(const iso::ChecksumListing& listing, bool discovered);
+    void clearListingFile();
+    void forgetImportedChecksum();
+    bool discoverChecksumFor(const QString& isoPath);
+    void recheckListingSignature();
+    bool listingSignatureApplies() const;
+    bool listingSignatureIsBad() const;
+    void updateSignatureLabel();
+    QString signatureResultNote(const iso::VerificationResult& result) const;
+    void addPublisherKey();
+    void showTrustedKeys();
+    bool isOpenPgpPath(const QString& path) const;
+    void handleOpenPgpFile(const QString& path);
     void setIsoFile(const QString& path);
     // anyFileType skips the extension check, for a file the user picked
     // explicitly (the file dialog's "All files", or "Open with").
@@ -136,6 +153,8 @@ class MainWindow : public QMainWindow {
     QLabel* statusLabel = nullptr;
     QLabel* detailLabel = nullptr;
     QLabel* expectedHintLabel = nullptr;
+    QLabel* signatureLabel = nullptr;
+    QPushButton* signatureKeyButton = nullptr;
     QTextEdit* mismatchDetailView = nullptr;
     QGroupBox* fileSection = nullptr;
     QGroupBox* inputSection = nullptr;
@@ -158,6 +177,16 @@ class MainWindow : public QMainWindow {
     // listed only under one of them is reported rather than given another
     // file's checksum.
     QList<iso::ParsedChecksum> importedUnsupported;
+    // The file the listing was read from and its exact bytes, which are what
+    // its signature is checked against. Empty for pasted text.
+    QString importedListingPath;
+    QByteArray importedListingData;
+    bool importedListingDiscovered = false;
+    // A detached signature the user dropped for the listing, used instead of
+    // looking for one next to it.
+    QString importedSignaturePath;
+    std::optional<iso::ListingSignature> listingSignature;
+    iso::TrustedKeyStore trustedKeys;
 
     VerificationController verificationController;
     iso::AppSettings appSettings;

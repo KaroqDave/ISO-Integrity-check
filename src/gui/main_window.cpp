@@ -1,7 +1,10 @@
 #include "gui/main_window.h"
 
 #include "core/checksum.h"
+#include "core/discovery.h"
+#include "core/openpgp.h"
 #include "gui/theme.h"
+#include "gui/trusted_keys_dialog.h"
 
 #include <QAction>
 #include <QApplication>
@@ -15,6 +18,8 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -41,12 +46,14 @@
 #include <QSize>
 #include <QStyle>
 #include <QStyleHints>
+#include <QTimeZone>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QEventLoop>
 
 #include <exception>
 #include <functional>
+#include <utility>
 
 #ifndef ISO_APP_VERSION
 #define ISO_APP_VERSION "0.0.0-dev"
@@ -74,6 +81,7 @@ const QString ImageTypeDescription =
 const QString ChecksumTypeDescription =
     QStringLiteral("a checksum file (SHA256SUMS, CHECKSUM, .sha256, .sha512, .b2, .sha1, .md5, .txt, ...). To use "
                    "another file, pick it with Import checksum file... and choose \"All files\"");
+const QString OpenPgpFileTypes = QStringLiteral("a publisher's public key, or the signature of a checksum file");
 
 QGroupBox* card(const QString& title)
 {
@@ -484,6 +492,8 @@ QWidget* MainWindow::buildInputSection()
     expectedEdit->setAccessibleDescription(QStringLiteral("Official checksum to compare against the computed hash"));
     connect(expectedEdit, &QLineEdit::textChanged, this, [this]() {
         updateExpectedValidation(true);
+        // The signature speaks for the file's checksum, not for one typed over it.
+        updateSignatureLabel();
         // Only Auto re-resolves as the text changes; a fixed hash type does not.
         if (isAutoAlgorithm()) {
             refreshComputedFromCache();
@@ -496,12 +506,34 @@ QWidget* MainWindow::buildInputSection()
     expectedHintLabel->setWordWrap(true);
     importButton = styledButton(QStringLiteral("Import checksum file..."), "secondary");
     connect(importButton, &QPushButton::clicked, this, &MainWindow::browseChecksumFile);
+    // Says who published the checksum, when the file it came from is signed.
+    // Plain text: a key's name is whatever its owner typed into it.
+    signatureLabel = new QLabel;
+    signatureLabel->setObjectName(QStringLiteral("footnote"));
+    signatureLabel->setTextFormat(Qt::PlainText);
+    signatureLabel->setWordWrap(true);
+    signatureLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    signatureLabel->setAccessibleName(QStringLiteral("Checksum file signature"));
+    signatureLabel->setVisible(false);
+    signatureKeyButton = styledButton(QStringLiteral("Add publisher key..."), "secondary");
+    signatureKeyButton->setAccessibleName(QStringLiteral("Add publisher key"));
+    signatureKeyButton->setToolTip(
+        QStringLiteral("Choose the publisher's public key file, to confirm the checksum file is theirs."));
+    signatureKeyButton->setVisible(false);
+    connect(signatureKeyButton, &QPushButton::clicked, this, &MainWindow::addPublisherKey);
     inputLayout->addWidget(fieldLabel(QStringLiteral("Hash type")), 0, 0);
     inputLayout->addWidget(algorithmCombo, 0, 1);
     inputLayout->addWidget(importButton, 0, 2, Qt::AlignRight);
     inputLayout->addWidget(fieldLabel(QStringLiteral("Expected checksum")), 1, 0);
     inputLayout->addWidget(expectedEdit, 1, 1, 1, 2);
     inputLayout->addWidget(expectedHintLabel, 2, 1, 1, 2);
+    // One row across both columns, so the text takes the button's room while
+    // the button is hidden.
+    auto* signatureRow = new QHBoxLayout;
+    signatureRow->setSpacing(12);
+    signatureRow->addWidget(signatureLabel, 1);
+    signatureRow->addWidget(signatureKeyButton, 0, Qt::AlignTop);
+    inputLayout->addLayout(signatureRow, 3, 1, 1, 2);
     inputLayout->setColumnStretch(1, 1);
     // Auto is the default because it needs no prior knowledge of which hash the
     // download's checksum is: it works that out from the checksum itself.
@@ -536,11 +568,14 @@ QWidget* MainWindow::buildResultSection()
     resultLayout->setSpacing(10);
     statusLabel = new QLabel(QStringLiteral("Select an ISO file, then paste or import a checksum."));
     statusLabel->setObjectName(QStringLiteral("statusBadge"));
+    statusLabel->setTextFormat(Qt::PlainText);
     statusLabel->setWordWrap(true);
     statusLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     statusLabel->setAccessibleName(QStringLiteral("Verification status"));
     detailLabel = new QLabel(QStringLiteral("Ready"));
     detailLabel->setObjectName(QStringLiteral("footnote"));
+    // File names and key names are shown here, and either could look like markup.
+    detailLabel->setTextFormat(Qt::PlainText);
     detailLabel->setWordWrap(true);
     detailLabel->setAccessibleName(QStringLiteral("Verification details"));
     mismatchDetailView = new QTextEdit;
@@ -636,6 +671,24 @@ void MainWindow::setIsoFile(const QString& path)
     setComputedHash({});
     clearMismatchHighlight();
 
+    // A checksum file found next to the previous ISO says nothing about one
+    // in another folder, or one it does not list. One the user imported stays,
+    // as before.
+    if (importedListingDiscovered && currentImportedChecksum().has_value() && !importedListing.isEmpty()) {
+        bool listsIso = false;
+        if (QFileInfo(importedListingPath).absolutePath() == QFileInfo(path).absolutePath()) {
+            try {
+                listsIso = iso::selectChecksumEntry(importedListing, path, importedUnsupported).entryMatch ==
+                           iso::EntryMatch::MatchesIso;
+            } catch (const std::exception&) {
+                // Listed only under an algorithm that cannot be computed.
+            }
+        }
+        if (!listsIso) {
+            forgetImportedChecksum();
+        }
+    }
+
     // A listing imported before the ISO was chosen had no name to match, so it
     // fell back to its first entry. Now there is one, pick the ISO's own.
     const auto imported = currentImportedChecksum();
@@ -658,16 +711,15 @@ void MainWindow::setIsoFile(const QString& path)
             // The value on screen was picked without this ISO's name, and the
             // file's only entry for it cannot be computed: it is not left in place.
             const QString source = importedListingName;
-            importedChecksum.reset();
-            importedListing.clear();
-            importedUnsupported.clear();
-            importedListingName.clear();
+            forgetImportedChecksum();
             expectedEdit->clear();
             setStatus(
                 iso::VerificationStatus::Error,
                 QStringLiteral("The imported checksum file has no usable entry for this ISO."),
                 QStringLiteral("%1: %2").arg(source, QString::fromUtf8(error.what())));
         }
+    } else if (expectedEdit->text().trimmed().isEmpty() && appSettings.findChecksumFiles && discoverChecksumFor(path)) {
+        // It reported what it found.
     } else {
         setStatus(
             iso::VerificationStatus::Generated, QStringLiteral("ISO selected. Paste or import the matching checksum."));
@@ -682,7 +734,7 @@ void MainWindow::browseChecksumFile()
         QStringLiteral("Choose checksum file"),
         iso::browseStartDirectory(appSettings.lastChecksumDir),
         QStringLiteral("Checksum files (*.sha256 *.sha512 *.b2 *.sha1 *.md5 *.sha256sum *.sha512sum *.txt *SUMS *sums "
-                       "*sum *CHECKSUM* *.DIGESTS);;All files (*)"));
+                       "*sum *CHECKSUM* *.DIGESTS *.asc);;All files (*)"));
     if (!selected.isEmpty()) {
         // The content decides from here: an unrelated file fails to parse with
         // a message saying so, and oversized ones are refused before reading.
@@ -719,6 +771,7 @@ void MainWindow::importChecksumFile(const QString& path)
         const iso::ParsedChecksum parsed = iso::selectChecksumEntry(listing, isoPath, file.unsupported);
         const QString source = QFileInfo(path).fileName();
         applyChecksumSelection(parsed, listing, source, file.unsupported);
+        setListingFile(file, false);
 
         QString detail =
             QStringLiteral("Imported %1 from %2, %3.").arg(readingsLabel(parsed), source, entryReference(parsed));
@@ -730,11 +783,18 @@ void MainWindow::importChecksumFile(const QString& path)
                           : QStringLiteral(" If you renamed the download, check that this is the file the checksum "
                                            "is for.");
         }
-        setStatus(
-            iso::VerificationStatus::Generated,
-            otherFile ? QStringLiteral("Checksum imported, but the file has no entry for this ISO.")
-                      : QStringLiteral("Checksum imported."),
-            detail);
+        if (listingSignatureIsBad()) {
+            setStatus(
+                iso::VerificationStatus::Error,
+                QStringLiteral("Checksum imported, but its signature is not valid."),
+                QStringLiteral("%1 %2").arg(detail, listingSignature->verdict.message));
+        } else {
+            setStatus(
+                iso::VerificationStatus::Generated,
+                otherFile ? QStringLiteral("Checksum imported, but the file has no entry for this ISO.")
+                          : QStringLiteral("Checksum imported."),
+                detail);
+        }
         updateExpectedValidation();
     } catch (const std::exception& error) {
         QMessageBox::critical(this, QStringLiteral("Checksum file"), QString::fromUtf8(error.what()));
@@ -765,6 +825,7 @@ void MainWindow::pasteExpectedChecksum()
         return;
     }
 
+    clearListingFile();
     applyChecksumSelection(*extracted, iso::parseChecksumEntries(text), QStringLiteral("the pasted text"));
     QString detail = extracted->filename.isEmpty()
                          ? QStringLiteral("Kept the %1 checksum from the pasted text.").arg(readingsLabel(*extracted))
@@ -804,6 +865,9 @@ void MainWindow::onExpectedEdited(const QString& text)
             if (!expectedEdit || expectedEdit->text() != original) {
                 return;
             }
+            // A line typed over the imported one is not what the file's
+            // signature vouches for.
+            clearListingFile();
             applyChecksumSelection(parsed, iso::parseChecksumEntries(original), QStringLiteral("the entered text"));
             if (parsed.entryMatch == iso::EntryMatch::OtherFile) {
                 detailLabel->setText(
@@ -851,6 +915,214 @@ std::optional<iso::ParsedChecksum> MainWindow::currentImportedChecksum() const
     return importedChecksum;
 }
 
+void MainWindow::setListingFile(const iso::ChecksumListing& listing, bool discovered)
+{
+    importedListingPath = listing.path;
+    importedListingData = listing.data;
+    importedListingDiscovered = discovered;
+    importedSignaturePath.clear();
+    recheckListingSignature();
+}
+
+void MainWindow::clearListingFile()
+{
+    importedListingPath.clear();
+    importedListingData.clear();
+    importedListingDiscovered = false;
+    importedSignaturePath.clear();
+    listingSignature.reset();
+    updateSignatureLabel();
+}
+
+// Drops a checksum that came from a file, and the file with it.
+void MainWindow::forgetImportedChecksum()
+{
+    const bool showing = currentImportedChecksum().has_value();
+    importedChecksum.reset();
+    importedListing.clear();
+    importedUnsupported.clear();
+    importedListingName.clear();
+    clearListingFile();
+    if (showing) {
+        expectedEdit->clear();
+    }
+}
+
+// Fills in the ISO's checksum from a checksum file downloaded next to it, and
+// says so. False when there is none.
+bool MainWindow::discoverChecksumFor(const QString& isoPath)
+{
+    const std::optional<iso::DiscoveredChecksum> found = iso::findChecksumFileFor(isoPath);
+    if (!found.has_value()) {
+        return false;
+    }
+
+    const QString source = QFileInfo(found->listing.path).fileName();
+    applyChecksumSelection(found->entry, found->listing.entries, source, found->listing.unsupported);
+    setListingFile(found->listing, true);
+    setStatus(
+        iso::VerificationStatus::Generated,
+        QStringLiteral("ISO selected, and its checksum found next to it."),
+        QStringLiteral("Took the %1 checksum from %2 of %3, which is in the same folder.")
+            .arg(readingsLabel(found->entry), entryReference(found->entry), source));
+    return true;
+}
+
+// Checks the listing's signature again: against the keys trusted now, and the
+// signature file as it is now. The listing's own bytes are the ones read when
+// it was imported, since those are what its checksums came from.
+void MainWindow::recheckListingSignature()
+{
+    if (importedListingPath.isEmpty()) {
+        listingSignature.reset();
+    } else {
+        listingSignature = iso::checkListingSignature(
+            importedListingPath, importedListingData, trustedKeys.keys(), importedSignaturePath);
+    }
+    updateSignatureLabel();
+}
+
+// Whether the expected checksum is the one read from the signed (or unsigned)
+// file, so that what its signature says applies to it.
+bool MainWindow::listingSignatureApplies() const
+{
+    return listingSignature.has_value() && !importedListingPath.isEmpty() && currentImportedChecksum().has_value();
+}
+
+// Whether the checksum in use comes from a file whose signature does not match
+// it: someone changed the file, so none of its checksums can be relied on.
+bool MainWindow::listingSignatureIsBad() const
+{
+    return listingSignatureApplies() && listingSignature->found &&
+           listingSignature->verdict.status == iso::pgp::SignatureStatus::Invalid;
+}
+
+void MainWindow::updateSignatureLabel()
+{
+    if (!signatureLabel || !signatureKeyButton) {
+        return;
+    }
+
+    if (!listingSignatureApplies()) {
+        signatureLabel->clear();
+        signatureLabel->setToolTip({});
+        signatureLabel->setVisible(false);
+        signatureKeyButton->setVisible(false);
+        return;
+    }
+
+    const iso::Palette& palette = iso::paletteFor(iso::resolveColorScheme(currentTheme));
+    const iso::ListingSignature& signature = *listingSignature;
+    const iso::pgp::SignatureVerdict& verdict = signature.verdict;
+    const QString name = QFileInfo(importedListingPath).fileName();
+    QString text;
+    QString toolTip;
+    QColor color = palette.mutedText;
+    bool offerKey = false;
+
+    if (!signature.found) {
+        text =
+            QStringLiteral("No signature was found for %1, so its checksum shows the download is intact, but not who "
+                           "published it.")
+                .arg(name);
+    } else {
+        switch (verdict.status) {
+        case iso::pgp::SignatureStatus::Valid:
+            text = QStringLiteral("Signed by %1, a key you trust, so this checksum is the publisher's own.")
+                       .arg(verdict.signer ? verdict.signer->displayName() : verdict.issuer);
+            toolTip =
+                QStringLiteral("Key fingerprint: %1\nSigned on %2")
+                    .arg(
+                        verdict.signer ? iso::pgp::formatFingerprint(verdict.signer->fingerprint()) : verdict.issuer,
+                        verdict.signedAt.toUTC().toString(QStringLiteral("yyyy-MM-dd")));
+            color = palette.statusMatch;
+            break;
+        case iso::pgp::SignatureStatus::Invalid:
+            text = QStringLiteral("The signature on %1 is not valid, so its checksums cannot be trusted. %2")
+                       .arg(name, verdict.message);
+            color = palette.statusError;
+            break;
+        case iso::pgp::SignatureStatus::UnknownKey: {
+            // Kept on one line, to be read against the one the publisher lists.
+            QString issuer = verdict.issuer;
+            issuer.replace(QLatin1Char(' '), QChar(0x00A0));
+            text =
+                QStringLiteral("%1 is signed, but by a key you have not added (%2). If the publisher's website lists "
+                               "this fingerprint, add their public key to confirm the checksum is genuine.")
+                    .arg(name, issuer.isEmpty() ? QStringLiteral("it does not say which") : issuer);
+            color = palette.statusInfo;
+            offerKey = true;
+            break;
+        }
+        case iso::pgp::SignatureStatus::Unsupported:
+        case iso::pgp::SignatureStatus::Malformed:
+            text = QStringLiteral("The signature on %1 cannot be checked. %2").arg(name, verdict.message);
+            break;
+        }
+        if (!signature.clearsigned && !signature.signaturePath.isEmpty()) {
+            const QString from = QStringLiteral("Signature: %1").arg(QDir::toNativeSeparators(signature.signaturePath));
+            toolTip = toolTip.isEmpty() ? from : QStringLiteral("%1\n%2").arg(toolTip, from);
+        }
+    }
+
+    signatureLabel->setText(text);
+    signatureLabel->setToolTip(toolTip);
+    signatureLabel->setStyleSheet(QStringLiteral("color: %1;").arg(color.name(QColor::HexRgb)));
+    signatureLabel->setVisible(true);
+    signatureKeyButton->setVisible(offerKey);
+}
+
+// A sentence for a matching result on what the checksum file's signature
+// adds to it: whether the checksum the download matched is the publisher's.
+QString MainWindow::signatureResultNote(const iso::VerificationResult& result) const
+{
+    if (result.status != iso::VerificationStatus::Match || !listingSignatureApplies() || !listingSignature->found) {
+        return {};
+    }
+
+    const QString name = QFileInfo(importedListingPath).fileName();
+    const iso::pgp::SignatureVerdict& verdict = listingSignature->verdict;
+    switch (verdict.status) {
+    case iso::pgp::SignatureStatus::Valid:
+        return QStringLiteral("%1 carries a good signature from %2, a key you trust.")
+            .arg(name, verdict.signer ? verdict.signer->displayName() : verdict.issuer);
+    case iso::pgp::SignatureStatus::UnknownKey:
+        return QStringLiteral("%1 is signed by a key you have not added, so who published it is not yet confirmed.")
+            .arg(name);
+    case iso::pgp::SignatureStatus::Unsupported:
+    case iso::pgp::SignatureStatus::Malformed:
+        return QStringLiteral("%1's signature could not be checked, so who published it is not confirmed.").arg(name);
+    case iso::pgp::SignatureStatus::Invalid:
+        // presentResult() reports this itself.
+        break;
+    }
+    return {};
+}
+
+void MainWindow::addPublisherKey()
+{
+    const QString startDirectory = importedListingPath.isEmpty()
+                                       ? iso::browseStartDirectory(appSettings.lastChecksumDir)
+                                       : QFileInfo(importedListingPath).absolutePath();
+    const QString path = iso::chooseKeyFile(this, startDirectory);
+    if (path.isEmpty()) {
+        return;
+    }
+    const QString issuer = listingSignature ? listingSignature->verdict.issuer : QString{};
+    if (iso::promptToTrustKeys(this, trustedKeys, path, issuer) > 0) {
+        recheckListingSignature();
+    }
+}
+
+void MainWindow::showTrustedKeys()
+{
+    iso::TrustedKeysDialog dialog(trustedKeys, this);
+    dialog.exec();
+    if (dialog.changed()) {
+        recheckListingSignature();
+    }
+}
+
 void MainWindow::onVerifyOrCancelClicked()
 {
     if (verificationRunning) {
@@ -877,6 +1149,20 @@ void MainWindow::startVerification()
         QMessageBox::warning(
             this, QStringLiteral("ISO file"), QStringLiteral("The selected path is not an existing file."));
         return;
+    }
+
+    if (listingSignatureApplies()) {
+        // A key may have been added or removed, or the signature replaced.
+        recheckListingSignature();
+        if (listingSignatureIsBad()) {
+            const QString name = QFileInfo(importedListingPath).fileName();
+            setStatus(
+                iso::VerificationStatus::Mismatch,
+                QStringLiteral("The checksum file's signature is not valid."),
+                QStringLiteral("%1 The ISO was not checked against %2, because its checksums cannot be trusted.")
+                    .arg(listingSignature->verdict.message, name));
+            return;
+        }
     }
 
     QStringList accepted;
@@ -1004,6 +1290,20 @@ void MainWindow::finishVerification(const iso::VerificationResult& result, quint
 
 void MainWindow::presentResult(const iso::VerificationResult& result, bool fromCache)
 {
+    // A hash cached from an earlier run can match a checksum whose file has a
+    // bad signature, when the hash type is switched after importing it.
+    if (result.status == iso::VerificationStatus::Match && listingSignatureIsBad()) {
+        clearMismatchHighlight();
+        setStatus(
+            iso::VerificationStatus::Mismatch,
+            QStringLiteral("The checksum file's signature is not valid."),
+            QStringLiteral("The ISO matches the checksum in %1, but %1 was changed after it was signed, so that "
+                           "checksum cannot be trusted. %2")
+                .arg(QFileInfo(importedListingPath).fileName(), listingSignature->verdict.message));
+        setComputedHash(result.computedHash);
+        return;
+    }
+
     iso::VerificationResult shown = result;
 
     // A checksum listing can still recognise a file it has no entry for by name.
@@ -1040,6 +1340,10 @@ void MainWindow::presentResult(const iso::VerificationResult& result, bool fromC
         clearMismatchHighlight();
     }
 
+    if (const QString note = signatureResultNote(shown); !note.isEmpty()) {
+        detail = QStringLiteral("%1 %2").arg(detail, note).trimmed();
+    }
+
     if (fromCache) {
         detail = QStringLiteral("%1 Answered from the earlier run on this unchanged file, without re-reading it.")
                      .arg(detail)
@@ -1073,6 +1377,7 @@ void MainWindow::setRunning(bool running)
     browseIsoButton->setEnabled(!running);
     importButton->setEnabled(!running);
     clearButton->setEnabled(!running);
+    signatureKeyButton->setEnabled(!running);
 
     if (!running) {
         progressBar->setRange(0, 1);
@@ -1170,6 +1475,7 @@ void MainWindow::clearAll()
     importedListing.clear();
     importedUnsupported.clear();
     importedListingName.clear();
+    clearListingFile();
     fileEdit->clear();
     fileEdit->setToolTip({});
     expectedEdit->clear();
@@ -1224,7 +1530,24 @@ void MainWindow::showOptionsMenu()
         iso::saveAppSettings(appSettings);
     });
 
-    menu.exec(optionsButton->mapToGlobal(QPoint(0, optionsButton->height())));
+    QAction* findAction = menu.addAction(QStringLiteral("Look for checksum files next to the ISO"));
+    findAction->setCheckable(true);
+    findAction->setChecked(appSettings.findChecksumFiles);
+    findAction->setToolTip(QStringLiteral("When you choose an ISO, fills in its checksum from a checksum file in the\n"
+                                          "same folder that lists it, such as SHA256SUMS, and checks that file's\n"
+                                          "signature. Only files that name the ISO are used."));
+    connect(findAction, &QAction::toggled, this, [this](bool checked) {
+        appSettings.findChecksumFiles = checked;
+        iso::saveAppSettings(appSettings);
+    });
+
+    menu.addSeparator();
+    QAction* keysAction = menu.addAction(QStringLiteral("Trusted signing keys..."));
+    keysAction->setToolTip(QStringLiteral("The publishers' keys that checksum file signatures are checked against."));
+
+    if (menu.exec(optionsButton->mapToGlobal(QPoint(0, optionsButton->height()))) == keysAction) {
+        showTrustedKeys();
+    }
 }
 
 void MainWindow::toggleTheme()
@@ -1252,6 +1575,7 @@ void MainWindow::applyCurrentTheme()
     }
     refreshStatusBadge();
     updateExpectedValidation();
+    updateSignatureLabel();
     if (currentStatus == iso::VerificationStatus::Mismatch && !activeExpectedChecksum.isEmpty() && computedEdit &&
         !computedEdit->text().isEmpty()) {
         applyMismatchHighlight(activeExpectedChecksum, computedEdit->text());
@@ -1667,6 +1991,102 @@ bool MainWindow::isChecksumPath(const QString& path) const
     return iso::isChecksumFileName(path);
 }
 
+bool MainWindow::isOpenPgpPath(const QString& path) const
+{
+    static const QStringList extensions = {
+        QStringLiteral(".asc"),
+        QStringLiteral(".gpg"),
+        QStringLiteral(".sig"),
+        QStringLiteral(".sign"),
+        QStringLiteral(".key"),
+        QStringLiteral(".pub"),
+        QStringLiteral(".pgp")};
+    for (const QString& extension : extensions) {
+        if (path.endsWith(extension, Qt::CaseInsensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A key or signature file, dropped or opened with the app: what it holds,
+// not its name, decides what is done with it.
+void MainWindow::handleOpenPgpFile(const QString& path)
+{
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || info.size() > iso::MaxKeyFileSize || !file.open(QIODevice::ReadOnly)) {
+        rejectWrongFileType(path, OpenPgpFileTypes);
+        return;
+    }
+    const QByteArray data = file.readAll();
+
+    switch (iso::pgp::identify(data)) {
+    case iso::pgp::Contents::PublicKeys: {
+        const QString issuer = listingSignature ? listingSignature->verdict.issuer : QString{};
+        if (iso::promptToTrustKeys(this, trustedKeys, path, issuer) > 0) {
+            recheckListingSignature();
+        }
+        return;
+    }
+    case iso::pgp::Contents::ClearsignedText:
+        importChecksumFile(path);
+        appSettings.lastChecksumDir = info.absolutePath();
+        saveSettings();
+        return;
+    case iso::pgp::Contents::Signatures:
+        break;
+    case iso::pgp::Contents::PrivateKey:
+        QMessageBox::warning(
+            this,
+            QStringLiteral("Private key"),
+            QStringLiteral("\"%1\" holds a private key. Only the publisher's public key is needed to check a "
+                           "signature, and a private key is best kept to yourself.")
+                .arg(info.fileName()));
+        return;
+    case iso::pgp::Contents::Other:
+        rejectWrongFileType(path, OpenPgpFileTypes);
+        return;
+    }
+
+    // A detached signature is published as the name of the file it signs plus
+    // an extension: SHA256SUMS.gpg signs SHA256SUMS.
+    const QString signedPath = info.absolutePath() + QLatin1Char('/') + info.completeBaseName();
+    if (isImagePath(signedPath)) {
+        QMessageBox::information(
+            this,
+            QStringLiteral("Signature"),
+            QStringLiteral("\"%1\" is a signature for the image itself. This app checks the signatures on checksum "
+                           "files, so check this one with: gpg --verify \"%1\"")
+                .arg(info.fileName()));
+        return;
+    }
+
+    const bool signsListing = !importedListingPath.isEmpty() && QFileInfo(signedPath).absoluteFilePath() ==
+                                                                    QFileInfo(importedListingPath).absoluteFilePath();
+    if (!signsListing && QFileInfo(signedPath).isFile()) {
+        // The checksum file it signs is right there: import it, then check it.
+        importChecksumFile(signedPath);
+        if (QFileInfo(importedListingPath).absoluteFilePath() != QFileInfo(signedPath).absoluteFilePath()) {
+            return;
+        }
+    } else if (importedListingPath.isEmpty() || !currentImportedChecksum().has_value()) {
+        QMessageBox::information(
+            this,
+            QStringLiteral("Signature"),
+            QStringLiteral("Import the checksum file that \"%1\" signs first, then add the signature.")
+                .arg(info.fileName()));
+        return;
+    }
+
+    importedSignaturePath = path;
+    recheckListingSignature();
+    setStatus(
+        listingSignatureIsBad() ? iso::VerificationStatus::Error : iso::VerificationStatus::Generated,
+        QStringLiteral("Signature checked."),
+        listingSignature->verdict.message);
+}
+
 bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget) const
 {
     if (!mimeData || !mimeData->hasUrls()) {
@@ -1687,13 +2107,13 @@ bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget
         }
 
         if (targetWidget == inputSection) {
-            if (isChecksumPath(path)) {
+            if (isChecksumPath(path) || isOpenPgpPath(path)) {
                 return true;
             }
             continue;
         }
 
-        if (isImagePath(path) || isChecksumPath(path)) {
+        if (isImagePath(path) || isChecksumPath(path) || isOpenPgpPath(path)) {
             return true;
         }
     }
@@ -1705,6 +2125,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
 {
     QString isoPath;
     QString checksumPath;
+    QStringList openPgpPaths;
     QString firstUnsupported;
 
     for (const QUrl& url : urls) {
@@ -1716,14 +2137,25 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
             isoPath = path;
         } else if (isChecksumPath(path) && checksumPath.isEmpty()) {
             checksumPath = path;
+        } else if (isOpenPgpPath(path) && targetWidget != fileSection) {
+            openPgpPaths.append(path);
         } else if (firstUnsupported.isEmpty()) {
             firstUnsupported = path;
         }
     }
 
+    // Keys and signatures come with a checksum file, or after one: they are
+    // checked once whatever else was dropped with them is in place.
+    const auto handleOpenPgp = [this, &openPgpPaths]() {
+        for (const QString& path : std::as_const(openPgpPaths)) {
+            handleOpenPgpFile(path);
+        }
+    };
+
     if (!isoPath.isEmpty() && !checksumPath.isEmpty()) {
         trySetIsoFile(isoPath);
         tryImportChecksumFile(checksumPath);
+        handleOpenPgp();
         return;
     }
 
@@ -1741,9 +2173,9 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
     if (targetWidget == inputSection) {
         if (!checksumPath.isEmpty()) {
             tryImportChecksumFile(checksumPath);
-            return;
         }
-        if (!firstUnsupported.isEmpty()) {
+        handleOpenPgp();
+        if (checksumPath.isEmpty() && openPgpPaths.isEmpty() && !firstUnsupported.isEmpty()) {
             rejectWrongFileType(firstUnsupported, ChecksumTypeDescription);
         }
         return;
@@ -1751,10 +2183,16 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
 
     if (!isoPath.isEmpty()) {
         trySetIsoFile(isoPath);
+        handleOpenPgp();
         return;
     }
     if (!checksumPath.isEmpty()) {
         tryImportChecksumFile(checksumPath);
+        handleOpenPgp();
+        return;
+    }
+    if (!openPgpPaths.isEmpty()) {
+        handleOpenPgp();
         return;
     }
     if (!firstUnsupported.isEmpty()) {
@@ -1830,15 +2268,22 @@ void MainWindow::handleLaunchArgs(const QStringList& paths, bool autoVerify)
 {
     QString isoPath;
     QString checksumPath;
+    QStringList openPgpPaths;
 
     // Files passed on the command line, or by "Open with", were chosen on
     // purpose, so anything that is not a checksum list is taken as the file to
     // verify.
     for (const QString& path : paths) {
-        if (isChecksumPath(path) && !isImagePath(path)) {
+        if (isImagePath(path)) {
+            if (isoPath.isEmpty()) {
+                isoPath = path;
+            }
+        } else if (isChecksumPath(path)) {
             if (checksumPath.isEmpty()) {
                 checksumPath = path;
             }
+        } else if (isOpenPgpPath(path)) {
+            openPgpPaths.append(path);
         } else if (isoPath.isEmpty()) {
             isoPath = path;
         }
@@ -1849,6 +2294,9 @@ void MainWindow::handleLaunchArgs(const QStringList& paths, bool autoVerify)
     }
     if (!checksumPath.isEmpty()) {
         tryImportChecksumFile(checksumPath);
+    }
+    for (const QString& path : std::as_const(openPgpPaths)) {
+        handleOpenPgpFile(path);
     }
 
     if (autoVerify && !fileEdit->text().isEmpty()) {

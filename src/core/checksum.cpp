@@ -1,5 +1,7 @@
 #include "core/checksum.h"
 
+#include "core/openpgp.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -579,6 +581,17 @@ std::optional<ParsedChecksum> parseChecksumLine(const QString& line, int lineNum
 ChecksumListing parseChecksumListing(const QString& text, const QString& sourceName)
 {
     QString normalized = text;
+    int lineOffset = 0;
+    // Only the signed part of a clearsigned listing is covered by its
+    // signature. Lines before or after it are not, and must not be read as
+    // checksums: whoever could add them could add a checksum of their own.
+    const QByteArray utf8 = text.toUtf8();
+    if (pgp::looksClearsigned(utf8)) {
+        if (const auto clearsigned = pgp::parseClearsigned(utf8)) {
+            normalized = QString::fromUtf8(clearsigned->text);
+            lineOffset = clearsigned->firstLine - 1;
+        }
+    }
     normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     const QStringList lines = normalized.split(QLatin1Char('\n'));
@@ -595,7 +608,8 @@ ChecksumListing parseChecksumListing(const QString& text, const QString& sourceN
             }
         }
 
-        const LineReading reading = readLine(stripped, index + 1, section.has_value() ? section : fileHint);
+        const LineReading reading =
+            readLine(stripped, lineOffset + index + 1, section.has_value() ? section : fileHint);
         if (reading.entry.has_value()) {
             listing.entries.append(*reading.entry);
         } else if (reading.unsupported.has_value()) {

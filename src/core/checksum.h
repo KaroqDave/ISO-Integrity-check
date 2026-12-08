@@ -72,7 +72,8 @@ std::optional<ParsedChecksum> parseChecksumLine(const QString& line, int lineNum
 struct ChecksumListing {
     // The file the entries were read from; empty for text.
     QString path;
-    // Exactly the bytes the entries were read from.
+    // Exactly the bytes the entries were read from, so that checking its
+    // signature checks what is used.
     QByteArray data;
     QList<ParsedChecksum> entries;
     // Entries for algorithms this app cannot compute, with `algorithm` as the
@@ -85,7 +86,8 @@ struct ChecksumListing {
 // which settles a length shared by two algorithms when the lines themselves do
 // not: b2sums.txt holds BLAKE2b, SHA512SUMS holds SHA512. A comment heading a
 // section ("# SHA512 HASH", as in Gentoo's .DIGESTS files) does the same for
-// the lines below it.
+// the lines below it. In clearsigned text only the signed part is read: lines
+// around it are not covered by its signature, so anyone could have added them.
 ChecksumListing parseChecksumListing(const QString& text, const QString& sourceName = {});
 // The supported entries of parseChecksumListing().
 QList<ParsedChecksum> parseChecksumEntries(const QString& text, const QString& sourceName = {});
@@ -105,7 +107,7 @@ ParsedChecksum
 parseChecksumText(const QString& text, const QString& isoPath = {}, const QString& checksumFileName = {});
 
 // Throws when the file cannot be read, is too large, or lists no supported
-// checksum.
+// checksum. A clearsigned file is read only from its signed part.
 ChecksumListing readChecksumListing(const QString& checksumFilePath, qint64 maxSize = MaxChecksumFileSize);
 QList<ParsedChecksum> loadChecksumEntries(const QString& checksumFilePath, qint64 maxSize = MaxChecksumFileSize);
 ParsedChecksum

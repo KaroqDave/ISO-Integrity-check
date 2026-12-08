@@ -1477,6 +1477,9 @@ void VerifierTests::fileChangedDuringReadIsReported()
     QVERIFY2(result.message.contains(QStringLiteral("changed while")), qPrintable(result.message));
 }
 
+// tests/test_signatures.cpp
+int runSignatureTests(int argc, char* argv[]);
+
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
@@ -1487,6 +1490,8 @@ int main(int argc, char* argv[])
 
     VerifierTests verifierTests;
     status |= QTest::qExec(&verifierTests, argc, argv);
+
+    status |= runSignatureTests(argc, argv);
 
     return status;
 }
