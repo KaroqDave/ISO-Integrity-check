@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/checksum.h"
 #include "core/verifier.h"
 #include "gui/app_settings.h"
 #include "gui/theme.h"
@@ -64,6 +65,10 @@ class MainWindow : public QMainWindow {
     void browseIsoFile();
     void importChecksumFile(const QString& path);
     void browseChecksumFile();
+    void pasteExpectedChecksum();
+    void applyChecksumSelection(
+        const iso::ParsedChecksum& selected, const QList<iso::ParsedChecksum>& listing, const QString& sourceName);
+    std::optional<iso::ParsedChecksum> currentImportedChecksum() const;
     void setIsoFile(const QString& path);
     bool trySetIsoFile(const QString& path);
     bool tryImportChecksumFile(const QString& path);
@@ -72,6 +77,8 @@ class MainWindow : public QMainWindow {
     void startVerification();
     void cancelVerification();
     void finishVerification(const iso::VerificationResult& result, quint64 jobToken);
+    void presentResult(const iso::VerificationResult& result, bool fromCache);
+    bool presentCachedAnswer(const QStringList& accepted, const QStringList& extras, bool requireExtras);
     void setRunning(bool running);
     void updateProgress(qint64 bytesRead);
     void setStatus(iso::VerificationStatus status, const QString& message, const QString& detail = {});
@@ -91,13 +98,16 @@ class MainWindow : public QMainWindow {
     void setAlgorithm(const QString& algorithm);
     void onAlgorithmChanged();
     bool isAutoAlgorithm() const;
-    std::optional<QString> inferredAlgorithm() const;
+    QStringList expectedReadings() const;
     QString resolvedAlgorithm() const;
     QStringList autoHashSet() const;
+    // The algorithms a run under the current selection verifies against, and
+    // those it computes alongside without comparing (Auto's hedge).
+    void currentRunPlan(QStringList& accepted, QStringList& extras) const;
     QString currentFileIdentity() const;
     QString cachedHashForSelection() const;
     void refreshComputedFromCache();
-    void cacheComputedHashes(const QHash<QString, QString>& hashes);
+    void cacheComputedHashes(const QHash<QString, QString>& hashes, const QString& identity);
     void clearHashCache();
     quint64 nextJobToken();
     bool isIsoPath(const QString& path) const;
@@ -130,6 +140,15 @@ class MainWindow : public QMainWindow {
     QString cachedFileIdentity;
     QHash<QString, QString> cachedHashes;
 
+    // The checksum last imported or extracted from pasted text, and the listing
+    // it came from. It stands for the expected field only while the field still
+    // holds its checksum (see currentImportedChecksum()); the listing lets a
+    // renamed download be matched to the entry it was published as, and lets a
+    // later ISO selection pick its own entry.
+    std::optional<iso::ParsedChecksum> importedChecksum;
+    QList<iso::ParsedChecksum> importedListing;
+    QString importedListingName;
+
     VerificationController verificationController;
     iso::AppSettings appSettings;
     iso::Theme currentTheme = iso::Theme::System;
@@ -141,6 +160,9 @@ class MainWindow : public QMainWindow {
     qint64 verificationFileSize = 0;
     QString activeVerificationSummary;
     QString activeExpectedChecksum;
+    // The file's identity when the running job started, so its digests are only
+    // cached if the file is still the one that was read.
+    QString activeFileIdentity;
     // The algorithm the running or last-finished job used. Under an Auto
     // selection this is the resolved name, not the combo's "AUTO" sentinel.
     QString activeAlgorithm;

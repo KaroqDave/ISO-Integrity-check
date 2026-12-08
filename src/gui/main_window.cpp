@@ -22,6 +22,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -44,6 +45,7 @@
 #include <QEventLoop>
 
 #include <exception>
+#include <functional>
 
 #ifndef ISO_APP_VERSION
 #define ISO_APP_VERSION "0.0.0-dev"
@@ -60,6 +62,12 @@ constexpr auto AppProfileUrl = "https://github.com/KaroqDave";
 const QString AutoAlgorithm = QStringLiteral("AUTO");
 // What Auto stands for until an expected checksum gives its length away.
 const QString AutoFallbackAlgorithm = QStringLiteral("SHA256");
+// What Auto computes with no checksum to go on: the two types vendors publish
+// most, so one pasted after the run usually verifies without a re-read.
+const QStringList AutoHedgeAlgorithms = {QStringLiteral("SHA256"), QStringLiteral("SHA512")};
+
+const QString ChecksumFileTypes =
+    QStringLiteral("a checksum file (.sha256, .sha512, .b2, .sha1, .md5, .txt, or *SUMS)");
 
 QGroupBox* card(const QString& title)
 {
@@ -217,22 +225,59 @@ int progressBarValueForBytes(qint64 bytesRead, qint64 totalBytes)
     return static_cast<int>(qMin(scaled, static_cast<qint64>(ProgressBarScale)));
 }
 
-void addLineEditContextMenu(QLineEdit* edit, bool readOnlyMenu = false)
+// `pasteHandler` replaces QLineEdit::paste for the menu's Paste entry.
+void addLineEditContextMenu(QLineEdit* edit, bool readOnlyMenu = false, std::function<void()> pasteHandler = {})
 {
     edit->setContextMenuPolicy(Qt::CustomContextMenu);
-    QObject::connect(edit, &QLineEdit::customContextMenuRequested, edit, [edit, readOnlyMenu](const QPoint& position) {
-        QMenu menu(edit);
-        if (!readOnlyMenu) {
-            menu.addAction(QStringLiteral("Cut"), edit, &QLineEdit::cut);
+    QObject::connect(
+        edit, &QLineEdit::customContextMenuRequested, edit, [edit, readOnlyMenu, pasteHandler](const QPoint& position) {
+            QMenu menu(edit);
+            if (!readOnlyMenu) {
+                menu.addAction(QStringLiteral("Cut"), edit, &QLineEdit::cut);
+            }
+            menu.addAction(QStringLiteral("Copy"), edit, &QLineEdit::copy);
+            if (!readOnlyMenu) {
+                if (pasteHandler) {
+                    menu.addAction(QStringLiteral("Paste"), edit, pasteHandler);
+                } else {
+                    menu.addAction(QStringLiteral("Paste"), edit, &QLineEdit::paste);
+                }
+            }
+            menu.addSeparator();
+            menu.addAction(QStringLiteral("Select All"), edit, &QLineEdit::selectAll);
+            menu.exec(edit->mapToGlobal(position));
+        });
+}
+
+// Routes the platform's paste shortcut (Ctrl+V, Shift+Insert, Cmd+V) to a
+// handler of our own, so pasted text can be cleaned up before it lands.
+class PasteInterceptor : public QObject {
+  public:
+    PasteInterceptor(QObject* parent, std::function<void()> onPaste) : QObject(parent), onPaste_(std::move(onPaste)) {}
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->matches(QKeySequence::Paste)) {
+            onPaste_();
+            return true;
         }
-        menu.addAction(QStringLiteral("Copy"), edit, &QLineEdit::copy);
-        if (!readOnlyMenu) {
-            menu.addAction(QStringLiteral("Paste"), edit, &QLineEdit::paste);
-        }
-        menu.addSeparator();
-        menu.addAction(QStringLiteral("Select All"), edit, &QLineEdit::selectAll);
-        menu.exec(edit->mapToGlobal(position));
-    });
+        return QObject::eventFilter(watched, event);
+    }
+
+  private:
+    std::function<void()> onPaste_;
+};
+
+QString readingsLabel(const iso::ParsedChecksum& checksum)
+{
+    return (QStringList{checksum.algorithm} + checksum.alternatives).join(QStringLiteral(" or "));
+}
+
+QString entryReference(const iso::ParsedChecksum& entry)
+{
+    return entry.filename.isEmpty() ? QStringLiteral("line %1").arg(entry.lineNumber)
+                                    : QStringLiteral("line %1 (%2)").arg(entry.lineNumber).arg(entry.filename);
 }
 
 } // namespace
@@ -324,7 +369,8 @@ void MainWindow::setupShortcuts()
 void MainWindow::setupContextMenus()
 {
     addLineEditContextMenu(fileEdit, true);
-    addLineEditContextMenu(expectedEdit);
+    addLineEditContextMenu(expectedEdit, false, [this]() { pasteExpectedChecksum(); });
+    expectedEdit->installEventFilter(new PasteInterceptor(expectedEdit, [this]() { pasteExpectedChecksum(); }));
     addLineEditContextMenu(computedEdit);
 }
 
@@ -362,7 +408,8 @@ QLayout* MainWindow::buildHeaderLayout()
 
     auto* title = new QLabel(QStringLiteral("ISO Integrity Check"));
     title->setObjectName(QStringLiteral("title"));
-    auto* subtitle = new QLabel(QStringLiteral("Verify ISO downloads with SHA512, SHA256, SHA1, or MD5 checksums."));
+    auto* subtitle =
+        new QLabel(QStringLiteral("Verify ISO downloads with SHA256, SHA512, BLAKE2b, SHA1, or MD5 checksums."));
     subtitle->setObjectName(QStringLiteral("subtitle"));
 
     auto* headerButtons = new QHBoxLayout();
@@ -417,14 +464,16 @@ QWidget* MainWindow::buildInputSection()
     algorithmCombo = new QComboBox();
     setupAlgorithmCombo(algorithmCombo);
     algorithmCombo->setAccessibleName(QStringLiteral("Hash type"));
-    algorithmCombo->setToolTip(QStringLiteral(
-        "Auto reads the expected checksum's length to pick the hash type for you, so\n"
-        "you do not need to know which one the vendor published — and computes only\n"
-        "that type, at the speed of picking it yourself.\n"
-        "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
-        "the run usually verifies without re-reading the file."));
+    algorithmCombo->setToolTip(
+        QStringLiteral("Auto reads the expected checksum's length to pick the hash type for you, so\n"
+                       "you do not need to know which one the vendor published — and computes only\n"
+                       "that type, at the speed of picking it yourself.\n"
+                       "SHA512 and BLAKE2b checksums are the same length, so for those it checks\n"
+                       "both in the same read unless the checksum file says which it is.\n"
+                       "With no checksum pasted it computes SHA256 and SHA512, so one pasted after\n"
+                       "the run usually verifies without re-reading the file."));
     expectedEdit = new QLineEdit();
-    expectedEdit->setPlaceholderText(QStringLiteral("Paste the expected checksum here"));
+    expectedEdit->setPlaceholderText(QStringLiteral("Paste the expected checksum, or the whole line it is on"));
     expectedEdit->setAccessibleName(QStringLiteral("Expected checksum"));
     expectedEdit->setAccessibleDescription(QStringLiteral("Official checksum to compare against the computed hash"));
     connect(expectedEdit, &QLineEdit::textChanged, this, [this]() {
@@ -448,7 +497,7 @@ QWidget* MainWindow::buildInputSection()
     inputLayout->addWidget(expectedHintLabel, 2, 1, 1, 2);
     inputLayout->setColumnStretch(1, 1);
     // Auto is the default because it needs no prior knowledge of which hash the
-    // download's checksum is: it computes them all and picks the one that fits.
+    // download's checksum is: it works that out from the checksum itself.
     setAlgorithm(AutoAlgorithm);
     return inputSection;
 }
@@ -578,8 +627,23 @@ void MainWindow::setIsoFile(const QString& path)
     // screen under the new filename would misrepresent it.
     setComputedHash({});
     clearMismatchHighlight();
-    setStatus(
-        iso::VerificationStatus::Generated, QStringLiteral("ISO selected. Paste or import the matching checksum."));
+
+    // A listing imported before the ISO was chosen had no name to match, so it
+    // fell back to its first entry. Now there is one, pick the ISO's own.
+    const auto imported = currentImportedChecksum();
+    if (imported.has_value() && !importedListing.isEmpty()) {
+        const iso::ParsedChecksum selected = iso::selectChecksumEntry(importedListing, path);
+        applyChecksumSelection(selected, importedListing, importedListingName);
+        QString detail = QStringLiteral("Using %1 of %2.").arg(entryReference(selected), importedListingName);
+        if (!selected.filenameMatched && importedListing.size() > 1) {
+            detail += QStringLiteral(" It has no entry named %1, so every entry is checked after verifying.")
+                          .arg(QFileInfo(path).fileName());
+        }
+        setStatus(iso::VerificationStatus::Generated, QStringLiteral("ISO selected."), detail);
+    } else {
+        setStatus(
+            iso::VerificationStatus::Generated, QStringLiteral("ISO selected. Paste or import the matching checksum."));
+    }
     updateExpectedValidation();
 }
 
@@ -589,7 +653,7 @@ void MainWindow::browseChecksumFile()
         this,
         QStringLiteral("Choose checksum file"),
         iso::browseStartDirectory(appSettings.lastChecksumDir),
-        QStringLiteral("Checksum files (*.sha256 *.sha512 *.sha1 *.md5 *.txt *SUMS)"));
+        QStringLiteral("Checksum files (*.sha256 *.sha512 *.b2 *.sha1 *.md5 *.txt *SUMS)"));
     if (!selected.isEmpty()) {
         tryImportChecksumFile(selected);
     }
@@ -598,7 +662,7 @@ void MainWindow::browseChecksumFile()
 bool MainWindow::tryImportChecksumFile(const QString& path)
 {
     if (!isChecksumPath(path)) {
-        rejectWrongFileType(path, QStringLiteral("a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+        rejectWrongFileType(path, ChecksumFileTypes);
         return false;
     }
 
@@ -618,22 +682,18 @@ bool MainWindow::tryImportChecksumFile(const QString& path)
 void MainWindow::importChecksumFile(const QString& path)
 {
     try {
-        const auto parsed = iso::loadChecksumFile(path, fileEdit->text().isEmpty() ? QString{} : fileEdit->text());
-        // Auto already resolves to whatever the import turned up, so an import
-        // must not quietly drag the user off their Auto selection.
-        if (!isAutoAlgorithm()) {
-            setAlgorithm(parsed.algorithm);
-        }
-        expectedEdit->setText(parsed.checksum);
-
+        const QString isoPath = fileEdit->text();
+        const QList<iso::ParsedChecksum> listing = iso::loadChecksumEntries(path);
+        const iso::ParsedChecksum parsed = iso::selectChecksumEntry(listing, isoPath);
         const QString source = QFileInfo(path).fileName();
-        const QString detail =
-            parsed.filename.isEmpty()
-                ? QStringLiteral("Imported %1 from %2, line %3.").arg(parsed.algorithm, source).arg(parsed.lineNumber)
-                : QStringLiteral("Imported %1 from %2, line %3: %4")
-                      .arg(parsed.algorithm, source)
-                      .arg(parsed.lineNumber)
-                      .arg(parsed.filename);
+        applyChecksumSelection(parsed, listing, source);
+
+        QString detail =
+            QStringLiteral("Imported %1 from %2, %3.").arg(readingsLabel(parsed), source, entryReference(parsed));
+        if (!isoPath.isEmpty() && !parsed.filenameMatched && listing.size() > 1) {
+            detail += QStringLiteral(" It has no entry named %1, so every entry is checked after verifying.")
+                          .arg(QFileInfo(isoPath).fileName());
+        }
         setStatus(iso::VerificationStatus::Generated, QStringLiteral("Checksum imported."), detail);
         updateExpectedValidation();
     } catch (const std::exception& error) {
@@ -643,6 +703,61 @@ void MainWindow::importChecksumFile(const QString& path)
             QStringLiteral("Checksum file could not be imported."),
             QString::fromUtf8(error.what()));
     }
+}
+
+// Text copied from a download page is often more than the checksum: the whole
+// `sha256sum` line, a BSD-style line, a few lines of a SUMS file, or the
+// checksum broken into groups. Pasting any of those keeps just the checksum
+// (for this ISO, when there are several). A bare checksum, or text with no
+// checksum in it, pastes exactly as QLineEdit always has.
+void MainWindow::pasteExpectedChecksum()
+{
+    const QString text = QApplication::clipboard()->text();
+    const auto extracted = iso::extractChecksum(text, fileEdit->text());
+    if (!extracted.has_value() || extracted->checksum == text.trimmed().toLower()) {
+        expectedEdit->paste();
+        return;
+    }
+
+    applyChecksumSelection(*extracted, iso::parseChecksumEntries(text), QStringLiteral("the pasted text"));
+    QString detail = extracted->filename.isEmpty()
+                         ? QStringLiteral("Kept the %1 checksum from the pasted text.").arg(readingsLabel(*extracted))
+                         : QStringLiteral("Kept the %1 checksum for %2 from the pasted text.")
+                               .arg(readingsLabel(*extracted), extracted->filename);
+    setStatus(iso::VerificationStatus::Generated, QStringLiteral("Checksum pasted."), detail);
+}
+
+// Puts a checksum from a listing (a file, or pasted text) in the expected field
+// and remembers where it came from.
+void MainWindow::applyChecksumSelection(
+    const iso::ParsedChecksum& selected, const QList<iso::ParsedChecksum>& listing, const QString& sourceName)
+{
+    // Set before the text, so the validation it triggers already knows which
+    // algorithm the checksum is.
+    importedChecksum = selected;
+    importedListing = listing;
+    importedListingName = sourceName;
+
+    // Auto already resolves to whatever the import turned up, so an import
+    // must not quietly drag the user off their Auto selection.
+    if (!isAutoAlgorithm()) {
+        setAlgorithm(selected.algorithm);
+    }
+    if (iso::normalizeChecksum(expectedEdit->text()) != selected.checksum) {
+        // Through the edit's undo stack, unlike setText(), so Ctrl+Z restores
+        // what was there before.
+        expectedEdit->selectAll();
+        expectedEdit->insert(selected.checksum);
+    }
+}
+
+std::optional<iso::ParsedChecksum> MainWindow::currentImportedChecksum() const
+{
+    if (!importedChecksum.has_value() || !expectedEdit ||
+        iso::normalizeChecksum(expectedEdit->text()) != importedChecksum->checksum) {
+        return std::nullopt;
+    }
+    return importedChecksum;
 }
 
 void MainWindow::onVerifyOrCancelClicked()
@@ -658,9 +773,6 @@ void MainWindow::startVerification()
 {
     const QString filePath = fileEdit->text();
     const QString expectedChecksum = expectedEdit->text();
-    const bool autoSelected = isAutoAlgorithm();
-    const QString algorithm = resolvedAlgorithm();
-    const QStringList autoSet = autoSelected ? autoHashSet() : QStringList{};
 
     if (filePath.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("ISO file"), QStringLiteral("Choose an ISO file first."));
@@ -679,16 +791,24 @@ void MainWindow::startVerification()
         return;
     }
 
-    verificationFileSize = fileInfo.exists() ? fileInfo.size() : 0;
-    const QString algorithmLabel = autoSelected ? autoSet.join(QStringLiteral(" + ")) : algorithm;
-    activeVerificationSummary = fileInfo.exists()
-                                    ? QStringLiteral("Verifying: %1 (%2)...").arg(fileInfo.fileName(), algorithmLabel)
-                                    : QStringLiteral("Verifying selected file (%1)...").arg(algorithmLabel);
+    QStringList accepted;
+    QStringList extras;
+    currentRunPlan(accepted, extras);
+    const QString algorithm = accepted.first();
+
+    activeExpectedChecksum = expectedChecksum;
+    if (presentCachedAnswer(accepted, extras, true)) {
+        return;
+    }
+
+    verificationFileSize = fileInfo.size();
+    activeVerificationSummary = QStringLiteral("Verifying: %1 (%2)...")
+                                    .arg(fileInfo.fileName(), (accepted + extras).join(QStringLiteral(" + ")));
 
     const quint64 jobToken = nextJobToken();
     activeJobToken = jobToken;
-    activeExpectedChecksum = expectedChecksum;
     activeAlgorithm = algorithm;
+    activeFileIdentity = currentFileIdentity();
 
     setRunning(true);
     setStatus(iso::VerificationStatus::Generated, activeVerificationSummary, QString());
@@ -716,8 +836,53 @@ void MainWindow::startVerification()
         algorithm,
         verificationFileSize,
         jobToken,
-        autoSet,
-        appSettings.unbufferedReads ? iso::IoPolicy::Unbuffered : iso::IoPolicy::Buffered);
+        extras,
+        appSettings.unbufferedReads ? iso::IoPolicy::Unbuffered : iso::IoPolicy::Buffered,
+        accepted.mid(1));
+}
+
+// Answers from digests an earlier run computed for this exact file (same path,
+// size and modification time) when they settle the question, so a checksum
+// pasted after a run is checked without re-reading a multi-gigabyte ISO. A
+// match against any accepted algorithm settles it; a mismatch needs all of them.
+// With requireExtras, the digests a run would compute alongside must be cached
+// too, so answering from the cache never skips Auto's hedge.
+bool MainWindow::presentCachedAnswer(const QStringList& accepted, const QStringList& extras, bool requireExtras)
+{
+    const QString identity = currentFileIdentity();
+    if (accepted.isEmpty() || identity.isEmpty() || identity != cachedFileIdentity) {
+        return false;
+    }
+
+    const QString expected = iso::normalizeChecksum(expectedEdit->text());
+    // A malformed checksum is for a run to report: it fails validation before
+    // reading anything, so that costs nothing.
+    if (!expected.isEmpty() && iso::validateExpectedChecksum(expected, accepted.first()).has_value()) {
+        return false;
+    }
+
+    bool matched = false;
+    for (const QString& algorithm : accepted) {
+        if (!expected.isEmpty() && cachedHashes.value(algorithm) == expected) {
+            matched = true;
+            break;
+        }
+    }
+    if (!matched) {
+        QStringList needed = accepted;
+        if (requireExtras && expected.isEmpty()) {
+            needed += extras;
+        }
+        for (const QString& algorithm : needed) {
+            if (!cachedHashes.contains(algorithm)) {
+                return false;
+            }
+        }
+    }
+
+    activeExpectedChecksum = expectedEdit->text();
+    presentResult(iso::compareChecksum(expected, accepted, cachedHashes), true);
+    return true;
 }
 
 void MainWindow::cancelVerification()
@@ -740,31 +905,68 @@ void MainWindow::finishVerification(const iso::VerificationResult& result, quint
     }
 
     setRunning(false);
-    cacheComputedHashes(result.computedHashes);
+    cacheComputedHashes(result.computedHashes, activeFileIdentity);
+    presentResult(result, false);
 
-    if (result.status == iso::VerificationStatus::Mismatch) {
-        applyMismatchHighlight(activeExpectedChecksum, result.computedHash);
-        QString detail = resultDetail(result);
+    // A large ISO takes long enough that the user has often switched away.
+    if (!isActiveWindow()) {
+        QApplication::alert(this);
+    }
+}
+
+void MainWindow::presentResult(const iso::VerificationResult& result, bool fromCache)
+{
+    iso::VerificationResult shown = result;
+
+    // A checksum listing can still recognise a file it has no entry for by name.
+    QString listingNote;
+    iso::ParsedChecksum renamedEntry;
+    if (const auto imported = currentImportedChecksum()) {
+        listingNote = iso::reconcileWithListing(shown, *imported, importedListing, importedListingName, &renamedEntry);
+        if (shown.status == iso::VerificationStatus::Match && result.status == iso::VerificationStatus::Mismatch) {
+            // Show the entry it matched, so the two fields agree with the verdict.
+            const QSignalBlocker blocker(expectedEdit);
+            importedChecksum = renamedEntry;
+            expectedEdit->setText(renamedEntry.checksum);
+            activeExpectedChecksum = renamedEntry.checksum;
+            updateExpectedValidation(false);
+        }
+    }
+
+    if (!shown.algorithm.isEmpty()) {
+        activeAlgorithm = shown.algorithm;
+    }
+
+    QString detail = resultDetail(shown);
+    if (shown.status == iso::VerificationStatus::Mismatch) {
+        applyMismatchHighlight(activeExpectedChecksum, shown.computedHash);
         const QString mismatchSummary = iso::formatChecksumMismatchSummary(
-            iso::checksumMismatchPositions(activeExpectedChecksum, result.computedHash));
+            iso::checksumMismatchPositions(activeExpectedChecksum, shown.computedHash));
         if (!mismatchSummary.isEmpty()) {
             detail = QStringLiteral("%1 %2").arg(detail, mismatchSummary);
         }
-        setStatus(result.status, result.message, detail);
+        if (!listingNote.isEmpty()) {
+            detail = QStringLiteral("%1 %2").arg(detail, listingNote);
+        }
     } else {
         clearMismatchHighlight();
-        setStatus(result.status, result.message, resultDetail(result));
-    }
-    if (!result.computedHash.isEmpty()) {
-        setComputedHash(result.computedHash);
     }
 
-    if (result.computedHashes.size() > 1) {
-        const QString others = QStringLiteral("%1 hash types computed in one read pass — switching the hash "
-                                              "type above is instant.")
-                                   .arg(result.computedHashes.size());
-        detailLabel->setText(detailLabel->text().isEmpty() ? others
-                                                           : QStringLiteral("%1 %2").arg(detailLabel->text(), others));
+    if (fromCache) {
+        detail = QStringLiteral("%1 Answered from the earlier run on this unchanged file, without re-reading it.")
+                     .arg(detail)
+                     .trimmed();
+    } else if (shown.computedHashes.size() > 1) {
+        detail =
+            QStringLiteral("%1 %2 hash types computed in one read pass — switching the hash type above is instant.")
+                .arg(detail)
+                .arg(shown.computedHashes.size())
+                .trimmed();
+    }
+
+    setStatus(shown.status, shown.message, detail);
+    if (!shown.computedHash.isEmpty()) {
+        setComputedHash(shown.computedHash);
     }
 }
 
@@ -876,6 +1078,9 @@ void MainWindow::clearAll()
     }
 
     clearHashCache();
+    importedChecksum.reset();
+    importedListing.clear();
+    importedListingName.clear();
     fileEdit->clear();
     fileEdit->setToolTip({});
     expectedEdit->clear();
@@ -896,7 +1101,7 @@ void MainWindow::showAbout()
     aboutBox.setText(QStringLiteral("ISO Integrity Check %1").arg(QString::fromLatin1(ISO_APP_VERSION)));
     aboutBox.setInformativeText(
         QStringLiteral(
-            "Created by %1\n\nVerify ISO downloads with SHA512, SHA256, SHA1, and MD5 checksums.\n\nSHA1 "
+            "Created by %1\n\nVerify ISO downloads with SHA256, SHA512, BLAKE2b, SHA1, and MD5 checksums.\n\nSHA1 "
             "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")
             .arg(QString::fromLatin1(AppAuthor)));
     aboutBox.setStandardButtons(QMessageBox::Ok);
@@ -997,13 +1202,24 @@ void MainWindow::updateExpectedValidation(bool autoDetectAlgorithm)
     }
 
     // Auto already adapts to whatever was pasted, so switching the combo away
-    // from it would silently undo the user's choice.
-    if (autoDetectAlgorithm && !isAutoAlgorithm()) {
-        if (const auto detected = iso::algorithmFromChecksumLength(value.size())) {
-            if (algorithmCombo && currentAlgorithm() != *detected) {
-                QSignalBlocker blocker(algorithmCombo);
-                setAlgorithm(*detected);
-            }
+    // from it would silently undo the user's choice. A fixed type is switched
+    // only when it cannot be the one meant: its checksums are another length,
+    // or the checksum file named a different type. SHA512 and BLAKE2b share a
+    // length, so the user's pick between them is left alone — and when the
+    // checksum could be either, the switch is to Auto, which checks both,
+    // rather than to a guess that would call an intact BLAKE2b download corrupt.
+    if (autoDetectAlgorithm && !isAutoAlgorithm() && algorithmCombo) {
+        const auto imported = currentImportedChecksum();
+        const QStringList readings = expectedReadings();
+        const bool wrongLength = iso::supportedHashes().value(currentAlgorithm()).hexLength != value.size();
+        const bool namedOtherwise =
+            imported.has_value() && imported->alternatives.isEmpty() && imported->algorithm != currentAlgorithm();
+        if ((wrongLength || namedOtherwise) && !readings.isEmpty() && !readings.contains(currentAlgorithm())) {
+            QSignalBlocker blocker(algorithmCombo);
+            setAlgorithm(readings.size() > 1 ? AutoAlgorithm : readings.first());
+        } else if (namedOtherwise) {
+            QSignalBlocker blocker(algorithmCombo);
+            setAlgorithm(imported->algorithm);
         }
     }
 
@@ -1025,9 +1241,22 @@ void MainWindow::updateExpectedValidation(bool autoDetectAlgorithm)
         return;
     }
 
-    expectedHintLabel->setText(
-        isAutoAlgorithm() ? QStringLiteral("Detected %1 from the checksum length.").arg(algorithm)
-                          : QStringLiteral("Checksum format looks valid for %1.").arg(algorithm));
+    QString hint;
+    if (!isAutoAlgorithm()) {
+        hint = QStringLiteral("Checksum format looks valid for %1.").arg(algorithm);
+    } else {
+        const QStringList readings = expectedReadings();
+        const auto imported = currentImportedChecksum();
+        if (readings.size() > 1) {
+            hint = QStringLiteral("%1 checksums are both this long, so both are checked in the same read.")
+                       .arg(readings.join(QStringLiteral(" and ")));
+        } else if (imported.has_value() && iso::algorithmsForChecksumLength(value.size()).size() > 1) {
+            hint = QStringLiteral("Detected %1 from %2.").arg(algorithm, importedListingName);
+        } else {
+            hint = QStringLiteral("Detected %1 from the checksum length.").arg(algorithm);
+        }
+    }
+    expectedHintLabel->setText(hint);
     expectedHintLabel->setStyleSheet(QStringLiteral("color: %1;").arg(palette.statusMatch.name(QColor::HexRgb)));
 }
 
@@ -1130,48 +1359,88 @@ bool MainWindow::isAutoAlgorithm() const
     return currentAlgorithm() == AutoAlgorithm;
 }
 
-// The one algorithm the expected checksum's length names, when it names one.
-// Every hash type has a distinct hex length, so a pasted checksum identifies its
-// algorithm outright — this is what makes an Auto selection concrete.
-std::optional<QString> MainWindow::inferredAlgorithm() const
+// The algorithms the expected checksum can belong to: the one its checksum file
+// or line named, or else every type with its length. Usually exactly one —
+// every type but SHA512 and BLAKE2b has a length of its own. Empty when the
+// field is empty or no type has its length.
+QStringList MainWindow::expectedReadings() const
 {
     const QString expected = iso::normalizeChecksum(expectedEdit ? expectedEdit->text() : QString{});
-    return iso::algorithmFromChecksumLength(expected.size());
+    if (expected.isEmpty()) {
+        return {};
+    }
+    if (const auto imported = currentImportedChecksum()) {
+        return QStringList{imported->algorithm} + imported->alternatives;
+    }
+    return iso::algorithmsForChecksumLength(expected.size());
 }
 
-// The single algorithm an Auto selection currently stands for: whichever matches
-// the expected checksum's length, or SHA256 when there is nothing to infer from.
+// The single algorithm an Auto selection currently stands for: the expected
+// checksum's reading, or SHA256 when there is nothing to infer from. Where a
+// length is shared, the reading a cached digest already matched wins, so the
+// Computed field keeps showing the digest that actually matched.
 QString MainWindow::resolvedAlgorithm() const
 {
     const QString selected = currentAlgorithm();
     if (selected != AutoAlgorithm) {
         return selected;
     }
-    return inferredAlgorithm().value_or(AutoFallbackAlgorithm);
+
+    const QStringList readings = expectedReadings();
+    if (readings.isEmpty()) {
+        return AutoFallbackAlgorithm;
+    }
+    if (readings.size() > 1 && currentFileIdentity() == cachedFileIdentity) {
+        const QString expected = iso::normalizeChecksum(expectedEdit->text());
+        for (const QString& reading : readings) {
+            if (cachedHashes.value(reading) == expected) {
+                return reading;
+            }
+        }
+    }
+    return readings.first();
 }
 
 // The algorithms an Auto run computes in its single read pass. Auto spares the
 // user from knowing which algorithm the vendor published; it does not have to
 // spend a digest on the ones already ruled out. A pasted checksum names its
-// algorithm outright, so that is the only one worth computing. resolvedAlgorithm()
-// is a member of the set either way.
+// algorithm outright, or narrows it to the two that share its length.
+// resolvedAlgorithm() is a member of the set either way.
 QStringList MainWindow::autoHashSet() const
 {
-    if (const auto inferred = inferredAlgorithm()) {
-        return {*inferred};
+    const QStringList readings = expectedReadings();
+    if (!readings.isEmpty()) {
+        return readings;
     }
 
-    // Nothing pasted to infer from. The non-legacy pair is the hedge: it costs a
-    // second digest now so that a checksum pasted after the run usually verifies
+    // Nothing pasted to infer from. The pair is the hedge: it costs a second
+    // digest now so that a checksum pasted after the run usually verifies
     // against the cache instead of re-reading a multi-gigabyte file.
-    const auto& hashes = iso::supportedHashes();
-    QStringList names;
-    for (const QString& name : iso::supportedHashNames()) {
-        if (!hashes.value(name).legacy) {
-            names.append(name);
+    return AutoHedgeAlgorithms;
+}
+
+void MainWindow::currentRunPlan(QStringList& accepted, QStringList& extras) const
+{
+    extras.clear();
+    if (!isAutoAlgorithm()) {
+        accepted = {currentAlgorithm()};
+        return;
+    }
+
+    const QStringList readings = expectedReadings();
+    if (!readings.isEmpty()) {
+        accepted = readings;
+        return;
+    }
+
+    // Nothing to infer from: what a run reports is the fallback, and the rest
+    // of the hedge comes along for a checksum pasted later.
+    accepted = {AutoFallbackAlgorithm};
+    for (const QString& algorithm : autoHashSet()) {
+        if (!accepted.contains(algorithm)) {
+            extras.append(algorithm);
         }
     }
-    return names;
 }
 
 QString MainWindow::currentFileIdentity() const
@@ -1191,10 +1460,11 @@ QString MainWindow::currentFileIdentity() const
         .arg(info.lastModified().toMSecsSinceEpoch());
 }
 
-void MainWindow::cacheComputedHashes(const QHash<QString, QString>& hashes)
+// `identity` is the file's as the run that computed the hashes found it. If the
+// file has changed since, the hashes describe something no longer on disk.
+void MainWindow::cacheComputedHashes(const QHash<QString, QString>& hashes, const QString& identity)
 {
-    const QString identity = currentFileIdentity();
-    if (identity.isEmpty() || hashes.isEmpty()) {
+    if (identity.isEmpty() || hashes.isEmpty() || identity != currentFileIdentity()) {
         return;
     }
 
@@ -1250,54 +1520,23 @@ void MainWindow::onAlgorithmChanged()
 
     // The computed field belongs to whichever algorithm produced it. Showing a
     // SHA256 digest under a SHA512 label would be actively misleading, so either
-    // swap in the cached value for the newly selected algorithm or blank it.
-    const QString algorithm = resolvedAlgorithm();
-    const QString cached = cachedHashForSelection();
-
-    if (cached.isEmpty()) {
-        if (computedEdit && !computedEdit->text().isEmpty()) {
-            setComputedHash({});
-            clearMismatchHighlight();
-            setStatus(
-                iso::VerificationStatus::Generated,
-                QStringLiteral("Hash type changed to %1.").arg(algorithm),
-                QStringLiteral("Select Calculate / Verify to compute it."));
-        }
+    // answer from a digest cached for the newly selected algorithm or blank it.
+    QStringList accepted;
+    QStringList extras;
+    currentRunPlan(accepted, extras);
+    activeExpectedChecksum = expectedEdit ? expectedEdit->text() : QString{};
+    if (presentCachedAnswer(accepted, extras, false)) {
         return;
     }
 
-    setComputedHash(cached);
-    clearMismatchHighlight();
-
-    const QString expected = iso::normalizeChecksum(expectedEdit ? expectedEdit->text() : QString{});
-    if (expected.isEmpty()) {
+    if (computedEdit && !computedEdit->text().isEmpty()) {
+        setComputedHash({});
+        clearMismatchHighlight();
         setStatus(
             iso::VerificationStatus::Generated,
-            QStringLiteral("Checksum calculated. Paste or import an official checksum to verify integrity."),
-            QStringLiteral("Reused the %1 hash from the last run — no re-read needed.").arg(algorithm));
-        return;
+            QStringLiteral("Hash type changed to %1.").arg(resolvedAlgorithm()),
+            QStringLiteral("Select Calculate / Verify to compute it."));
     }
-
-    if (expected == cached) {
-        setStatus(
-            iso::VerificationStatus::Match,
-            QStringLiteral("The ISO checksum matches the expected value."),
-            QStringLiteral("Compared against the %1 hash from the last run.").arg(algorithm));
-        return;
-    }
-
-    activeExpectedChecksum = expected;
-    applyMismatchHighlight(expected, cached);
-    QString detail = QStringLiteral("Compared against the %1 hash from the last run.").arg(algorithm);
-    const QString summary =
-        iso::formatChecksumMismatchSummary(iso::checksumMismatchPositions(expected, cached));
-    if (!summary.isEmpty()) {
-        detail = QStringLiteral("%1 %2").arg(detail, summary);
-    }
-    setStatus(
-        iso::VerificationStatus::Mismatch,
-        QStringLiteral("The ISO checksum does not match the expected value."),
-        detail);
 }
 
 QString MainWindow::resultDetail(const iso::VerificationResult& result) const
@@ -1334,8 +1573,9 @@ bool MainWindow::isChecksumPath(const QString& path) const
 {
     const QString lower = path.toLower();
     return lower.endsWith(QStringLiteral(".sha256")) || lower.endsWith(QStringLiteral(".sha512")) ||
-           lower.endsWith(QStringLiteral(".sha1")) || lower.endsWith(QStringLiteral(".md5")) ||
-           lower.endsWith(QStringLiteral(".txt")) || lower.endsWith(QStringLiteral("sums"));
+           lower.endsWith(QStringLiteral(".b2")) || lower.endsWith(QStringLiteral(".sha1")) ||
+           lower.endsWith(QStringLiteral(".md5")) || lower.endsWith(QStringLiteral(".txt")) ||
+           lower.endsWith(QStringLiteral("sums"));
 }
 
 bool MainWindow::acceptDragUrls(const QMimeData* mimeData, QWidget* targetWidget) const
@@ -1415,8 +1655,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
             return;
         }
         if (!firstUnsupported.isEmpty()) {
-            rejectWrongFileType(
-                firstUnsupported, QStringLiteral("a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+            rejectWrongFileType(firstUnsupported, ChecksumFileTypes);
         }
         return;
     }
@@ -1430,9 +1669,7 @@ void MainWindow::processDroppedUrls(const QList<QUrl>& urls, QWidget* targetWidg
         return;
     }
     if (!firstUnsupported.isEmpty()) {
-        rejectWrongFileType(
-            firstUnsupported,
-            QStringLiteral("an ISO file (.iso) or a checksum file (.sha256, .sha512, .sha1, .md5, .txt, or *SUMS)"));
+        rejectWrongFileType(firstUnsupported, QStringLiteral("an ISO file (.iso) or %1").arg(ChecksumFileTypes));
     }
 }
 

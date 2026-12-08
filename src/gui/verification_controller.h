@@ -17,7 +17,8 @@ class VerificationController : public QObject {
     bool isRunning() const { return running_; }
 
     // Algorithms in alsoCompute are computed from the same read pass and returned
-    // in VerificationResult::computedHashes; only `algorithm` is verified.
+    // in VerificationResult::computedHashes; `algorithm` and any
+    // acceptedAlternatives are verified (see iso::verifyChecksum).
     void start(
         const QString& filePath,
         const QString& expectedChecksum,
@@ -25,7 +26,8 @@ class VerificationController : public QObject {
         qint64 fileSize,
         quint64 jobToken,
         const QStringList& alsoCompute = {},
-        iso::IoPolicy ioPolicy = iso::IoPolicy::Buffered);
+        iso::IoPolicy ioPolicy = iso::IoPolicy::Buffered,
+        const QStringList& acceptedAlternatives = {});
 
     void cancel();
 

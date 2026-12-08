@@ -71,9 +71,10 @@ $db = Join-Path $BuildDir "compile_commands.json"
 if (-not (Test-Path $db)) { throw "compile_commands.json was not generated." }
 Copy-Item -LiteralPath $db -Destination (Join-Path $RepoRoot "compile_commands.json") -Force
 
-# Run Qt's moc so generated headers (e.g. test_core.moc) exist for clangd. The
+# Run Qt's moc so generated headers (e.g. test_core.moc, test_gui.moc) exist for clangd. The
 # *_autogen targets only run moc/uic/rcc; they do not compile the executables.
-$autogenTargets = @("iso-integrity-check_autogen", "iso-integrity-check-cli_autogen", "iso-core-tests_autogen")
+$autogenTargets = @("iso-integrity-check_autogen", "iso-integrity-check-cli_autogen", "iso-core-tests_autogen",
+    "iso-gui-tests_autogen")
 & cmake --build $BuildDir --config Debug --target $autogenTargets
 if ($LASTEXITCODE -ne 0) { throw "Running Qt moc (autogen) failed." }
 

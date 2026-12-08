@@ -25,7 +25,8 @@ void VerificationController::start(
     qint64 fileSize,
     quint64 jobToken,
     const QStringList& alsoCompute,
-    iso::IoPolicy ioPolicy)
+    iso::IoPolicy ioPolicy,
+    const QStringList& acceptedAlternatives)
 {
     if (running_) {
         return;
@@ -35,16 +36,17 @@ void VerificationController::start(
     activeJobToken_ = jobToken;
     activeCancelToken_ = iso::makeCancelToken();
 
-    auto* worker = QThread::create(
-        [this,
-         filePath,
-         expectedChecksum,
-         algorithm,
-         alsoCompute,
-         ioPolicy,
-         jobToken,
-         fileSize,
-         cancelToken = activeCancelToken_]() {
+    auto* worker =
+        QThread::create([this,
+                         filePath,
+                         expectedChecksum,
+                         algorithm,
+                         alsoCompute,
+                         ioPolicy,
+                         acceptedAlternatives,
+                         jobToken,
+                         fileSize,
+                         cancelToken = activeCancelToken_]() {
             iso::VerificationResult result;
             QElapsedTimer progressTimer;
             progressTimer.start();
@@ -83,7 +85,8 @@ void VerificationController::start(
                     std::move(progressCallback),
                     cancelToken,
                     alsoCompute,
-                    ioPolicy);
+                    ioPolicy,
+                    acceptedAlternatives);
             } catch (const std::exception& error) {
                 result = {iso::VerificationStatus::Error, QString::fromUtf8(error.what()), {}, std::nullopt};
             }
