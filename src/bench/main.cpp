@@ -37,7 +37,8 @@ QStringList parseAlgorithmList(const QString& value)
 {
     QStringList algorithms;
     for (const QString& part : value.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-        const QString name = part.trimmed().toUpper();
+        const QString trimmed = part.trimmed();
+        const QString name = iso::canonicalHashName(trimmed).value_or(trimmed.toUpper());
         if (!name.isEmpty() && !algorithms.contains(name)) {
             algorithms.append(name);
         }

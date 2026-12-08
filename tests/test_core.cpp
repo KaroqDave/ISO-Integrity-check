@@ -46,6 +46,16 @@ class ChecksumTests : public QObject {
     void extractChecksumAcceptsCommonPastedForms();
     void extractChecksumRejectsUnsupportedAlgorithm();
     void checksumAndImageFileNamesAreRecognised();
+    void hashNamesAreCanonicalised();
+    void sharedChecksumLengthListsEveryAlgorithm();
+    void untaggedSha512LengthKeepsBlake2bAsAlternative();
+    void bsdTagNamesTheAlgorithm();
+    void prefixTagNamesTheAlgorithm();
+    void unsupportedTagIsSkippedNotGuessed();
+    void checksumFileNameSettlesSharedLength();
+    void selectedEntryReportsWhetherItsFilenameMatched();
+    void extractChecksumHandlesPastedText();
+    void findEntryMatchingHashesRecognisesRenamedFile();
 };
 
 class VerifierTests : public QObject {
@@ -71,6 +81,14 @@ class VerifierTests : public QObject {
     void emptyAlgorithmListIsRejected();
     void alsoComputeReturnsExtraHashesWithoutAffectingTheVerdict();
     void singlePassReportsProgressOncePerChunk();
+    void blake2bMatchesReferenceAcrossChunks();
+    void acceptedAlternativeCanMatch();
+    void mismatchAgainstAlternativesNamesThemAll();
+    void alternativeOfAnotherLengthIsIgnored();
+    void compareChecksumMatchesVerifyChecksum();
+    void renamedDownloadIsReconciledWithItsListing();
+    void namedEntryMismatchNotesTheEntryThatMatches();
+    void fileChangedDuringReadIsReported();
 };
 
 void ChecksumTests::calculatesAllSupportedAlgorithms()
@@ -439,28 +457,32 @@ void ChecksumTests::blake2ChecksumFileIsNotMistakenForSha512()
         QStringLiteral("%1  archlinux-x86_64.iso\n").arg(QString(128, QLatin1Char('c'))));
     QVERIFY(!path.isEmpty());
 
-    const QString message = thrownMessage([&]() { loadChecksumFile(path, isoPath); });
-    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
-    QVERIFY(message.contains(QStringLiteral("archlinux-x86_64.iso")));
+    const auto blake2b = loadChecksumFile(path, isoPath);
+    QCOMPARE(blake2b.algorithm, QStringLiteral("BLAKE2b"));
+    QVERIFY(blake2b.alternatives.isEmpty());
+    QCOMPARE(blake2b.entryMatch, EntryMatch::MatchesIso);
 
-    // The same lines under a neutral name are still read by length, as before.
+    // Under a neutral name nothing says which it is, so both are kept.
     const QString neutralPath = writeTextFile(
         tempDir,
         QStringLiteral("checksums.txt"),
         QStringLiteral("%1  archlinux-x86_64.iso\n").arg(QString(128, QLatin1Char('c'))));
-    QCOMPARE(loadChecksumFile(neutralPath, isoPath).algorithm, QStringLiteral("SHA512"));
+    const auto neutral = loadChecksumFile(neutralPath, isoPath);
+    QCOMPARE(neutral.algorithm, QStringLiteral("SHA512"));
+    QCOMPARE(neutral.alternatives, QStringList{QStringLiteral("BLAKE2b")});
 }
 
 void ChecksumTests::labelledUnsupportedLineIsNotMistakenForSupportedType()
 {
-    const QString blake2Line = QStringLiteral("BLAKE2b (sample.iso) = %1").arg(QString(128, QLatin1Char('d')));
+    // Both as long as SHA256, and neither one.
+    const QString blake2Line = QStringLiteral("BLAKE2b-256 (sample.iso) = %1").arg(QString(64, QLatin1Char('d')));
     QVERIFY(!parseChecksumLine(blake2Line, 1).has_value());
 
     const QString sha3Line = QStringLiteral("SHA3-256 (sample.iso) = %1").arg(QString(64, QLatin1Char('e')));
     QVERIFY(!parseChecksumLine(sha3Line, 1).has_value());
 
     const QString message = thrownMessage([&]() { parseChecksumText(blake2Line + QLatin1Char('\n') + sha3Line); });
-    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
+    QVERIFY2(message.contains(QStringLiteral("BLAKE2B-256")), qPrintable(message));
     QVERIFY(message.contains(QStringLiteral("SHA3-256")));
 
     // SHA384 has a length no supported type shares; it is still named.
@@ -484,10 +506,19 @@ void ChecksumTests::digestsSectionHeadersIdentifyAlgorithms()
                                         "%1  install-amd64-minimal.iso.CONTENTS.gz\n")
                              .arg(blake2, sha512);
 
+    // Both are strong, so the first listed for the ISO is used, with no
+    // second reading left open.
     const auto parsed = parseChecksumText(text, isoPath);
-    QCOMPARE(parsed.algorithm, QStringLiteral("SHA512"));
-    QCOMPARE(parsed.checksum, sha512);
-    QCOMPARE(parsed.lineNumber, 4);
+    QCOMPARE(parsed.algorithm, QStringLiteral("BLAKE2b"));
+    QCOMPARE(parsed.checksum, blake2);
+    QCOMPARE(parsed.lineNumber, 2);
+    QVERIFY(parsed.alternatives.isEmpty());
+
+    const QList<ParsedChecksum> entries = parseChecksumEntries(text);
+    QCOMPARE(entries.size(), 3);
+    QCOMPARE(entries.at(1).algorithm, QStringLiteral("SHA512"));
+    QVERIFY(entries.at(1).alternatives.isEmpty());
+    QCOMPARE(entries.at(2).algorithm, QStringLiteral("BLAKE2b"));
 
     // An ordinary one-word comment is not taken for a header.
     const QString commented = QStringLiteral("# Ubuntu\n%1  sample.iso\n").arg(QString(64, QLatin1Char('1')));
@@ -500,12 +531,12 @@ void ChecksumTests::unsupportedEntryForIsoIsReportedByName()
     // the real problem: this ISO's only checksum is one we cannot compute.
     QTemporaryDir tempDir;
     const QString isoPath = tempDir.path() + QStringLiteral("/sample.iso");
-    const QString text = QStringLiteral("BLAKE2b (sample.iso) = %1\nSHA256 (other.iso) = %2\n")
-                             .arg(QString(128, QLatin1Char('a')), QString(64, QLatin1Char('b')));
+    const QString text = QStringLiteral("SHA3-256 (sample.iso) = %1\nSHA256 (other.iso) = %2\n")
+                             .arg(QString(64, QLatin1Char('a')), QString(64, QLatin1Char('b')));
 
     const QString message = thrownMessage([&]() { parseChecksumText(text, isoPath); });
     QVERIFY2(message.contains(QStringLiteral("sample.iso")), qPrintable(message));
-    QVERIFY(message.contains(QStringLiteral("BLAKE2B")));
+    QVERIFY(message.contains(QStringLiteral("SHA3-256")));
 }
 
 void ChecksumTests::labelContradictingLengthIsSkipped()
@@ -618,8 +649,8 @@ void ChecksumTests::extractChecksumAcceptsCommonPastedForms()
 void ChecksumTests::extractChecksumRejectsUnsupportedAlgorithm()
 {
     const QString message = thrownMessage(
-        []() { extractChecksum(QStringLiteral("BLAKE2b (archlinux.iso) = %1").arg(QString(128, QLatin1Char('a')))); });
-    QVERIFY2(message.contains(QStringLiteral("BLAKE2B")), qPrintable(message));
+        []() { extractChecksum(QStringLiteral("SHA3-256 (sample.iso) = %1").arg(QString(64, QLatin1Char('a')))); });
+    QVERIFY2(message.contains(QStringLiteral("SHA3-256")), qPrintable(message));
 }
 
 void ChecksumTests::checksumAndImageFileNamesAreRecognised()
@@ -660,6 +691,202 @@ void ChecksumTests::checksumAndImageFileNamesAreRecognised()
     QVERIFY(!isChecksumFileName(QStringLiteral("notes.pdf")));
 
     QVERIFY(imageFileNameFilters().contains(QStringLiteral("*.iso")));
+}
+
+void ChecksumTests::hashNamesAreCanonicalised()
+{
+    QCOMPARE(canonicalHashName(QStringLiteral("sha256")), std::optional<QString>(QStringLiteral("SHA256")));
+    QCOMPARE(canonicalHashName(QStringLiteral("SHA-512")), std::optional<QString>(QStringLiteral("SHA512")));
+    QCOMPARE(canonicalHashName(QStringLiteral("SHA2-256")), std::optional<QString>(QStringLiteral("SHA256")));
+    QCOMPARE(canonicalHashName(QStringLiteral("BLAKE2b")), std::optional<QString>(QStringLiteral("BLAKE2b")));
+    QCOMPARE(canonicalHashName(QStringLiteral("BLAKE2B-512")), std::optional<QString>(QStringLiteral("BLAKE2b")));
+    QCOMPARE(canonicalHashName(QStringLiteral("b2sum")), std::optional<QString>(QStringLiteral("BLAKE2b")));
+    QCOMPARE(canonicalHashName(QStringLiteral("SHA256SUMS")), std::optional<QString>(QStringLiteral("SHA256")));
+    QVERIFY(!canonicalHashName(QStringLiteral("SHA3-256")).has_value());
+    QVERIFY(!canonicalHashName(QStringLiteral("BLAKE2b-256")).has_value());
+    QVERIFY(!canonicalHashName(QStringLiteral("SHA384")).has_value());
+}
+
+void ChecksumTests::sharedChecksumLengthListsEveryAlgorithm()
+{
+    QCOMPARE(algorithmsForChecksumLength(128), (QStringList{QStringLiteral("SHA512"), QStringLiteral("BLAKE2b")}));
+    QCOMPARE(algorithmsForChecksumLength(64), QStringList{QStringLiteral("SHA256")});
+    QVERIFY(algorithmsForChecksumLength(96).isEmpty());
+    QCOMPARE(algorithmFromChecksumLength(128), std::optional<QString>(QStringLiteral("SHA512")));
+}
+
+void ChecksumTests::untaggedSha512LengthKeepsBlake2bAsAlternative()
+{
+    const QString checksum = QString(128, QLatin1Char('d'));
+    const auto parsed = parseChecksumText(QStringLiteral("%1  sample.iso").arg(checksum));
+    QCOMPARE(parsed.algorithm, QStringLiteral("SHA512"));
+    QCOMPARE(parsed.alternatives, QStringList{QStringLiteral("BLAKE2b")});
+}
+
+void ChecksumTests::bsdTagNamesTheAlgorithm()
+{
+    const QString checksum = QString(128, QLatin1Char('d'));
+    const auto blake2b = parseChecksumText(QStringLiteral("BLAKE2b (sample.iso) = %1").arg(checksum));
+    QCOMPARE(blake2b.algorithm, QStringLiteral("BLAKE2b"));
+    QVERIFY(blake2b.alternatives.isEmpty());
+    QCOMPARE(blake2b.filename, QStringLiteral("sample.iso"));
+
+    const auto sha512 = parseChecksumText(QStringLiteral("SHA512 (sample.iso) = %1").arg(checksum));
+    QCOMPARE(sha512.algorithm, QStringLiteral("SHA512"));
+    QVERIFY(sha512.alternatives.isEmpty());
+
+    // A tag that contradicts the checksum's length describes nothing usable.
+    QVERIFY(!parseChecksumLine(QStringLiteral("SHA256 (sample.iso) = %1").arg(checksum), 1).has_value());
+}
+
+void ChecksumTests::prefixTagNamesTheAlgorithm()
+{
+    const QString checksum = QString(128, QLatin1Char('a'));
+    const auto parsed = parseChecksumText(QStringLiteral("BLAKE2b: %1").arg(checksum));
+    QCOMPARE(parsed.algorithm, QStringLiteral("BLAKE2b"));
+    QVERIFY(parsed.alternatives.isEmpty());
+    QVERIFY(parsed.filename.isEmpty());
+
+    // PowerShell's Get-FileHash table row: algorithm, hash, path.
+    const QString sha256 = QString(64, QLatin1Char('A'));
+    const auto powershell =
+        parseChecksumText(QStringLiteral("SHA256          %1       C:\\Downloads\\sample.iso").arg(sha256));
+    QCOMPARE(powershell.algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(powershell.filename, QStringLiteral("C:\\Downloads\\sample.iso"));
+}
+
+void ChecksumTests::unsupportedTagIsSkippedNotGuessed()
+{
+    // SHA3-256 is as long as SHA256; reading it as one would report an intact
+    // download as corrupt.
+    const QString sha3 = QString(64, QLatin1Char('1'));
+    QVERIFY(!parseChecksumLine(QStringLiteral("SHA3-256 (sample.iso) = %1").arg(sha3), 1).has_value());
+
+    bool threw = false;
+    try {
+        parseChecksumText(QStringLiteral("SHA3-256 (sample.iso) = %1").arg(sha3));
+    } catch (const std::exception& error) {
+        threw = true;
+        QVERIFY(QString::fromUtf8(error.what()).contains(QStringLiteral("SHA3-256")));
+    }
+    QVERIFY(threw);
+
+    // Alongside a supported entry, the supported one is used.
+    const QString sha256 = QString(64, QLatin1Char('2'));
+    const auto parsed = parseChecksumText(
+        QStringLiteral("SHA3-256 (sample.iso) = %1\nSHA256 (sample.iso) = %2").arg(sha3, sha256),
+        QStringLiteral("/downloads/sample.iso"));
+    QCOMPARE(parsed.algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(parsed.checksum, sha256);
+}
+
+void ChecksumTests::checksumFileNameSettlesSharedLength()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString checksum = QString(128, QLatin1Char('f'));
+
+    // Arch Linux publishes b2sums.txt in the plain GNU layout.
+    const QString b2Path = tempDir.path() + QStringLiteral("/b2sums.txt");
+    QFile b2File(b2Path);
+    QVERIFY(b2File.open(QIODevice::WriteOnly));
+    b2File.write(QStringLiteral("%1  archlinux.iso\n").arg(checksum).toUtf8());
+    b2File.close();
+    const auto blake2b = loadChecksumFile(b2Path);
+    QCOMPARE(blake2b.algorithm, QStringLiteral("BLAKE2b"));
+    QVERIFY(blake2b.alternatives.isEmpty());
+
+    const QString shaPath = tempDir.path() + QStringLiteral("/SHA512SUMS");
+    QFile shaFile(shaPath);
+    QVERIFY(shaFile.open(QIODevice::WriteOnly));
+    shaFile.write(QStringLiteral("%1  distro.iso\n").arg(checksum).toUtf8());
+    shaFile.close();
+    const auto sha512 = loadChecksumFile(shaPath);
+    QCOMPARE(sha512.algorithm, QStringLiteral("SHA512"));
+    QVERIFY(sha512.alternatives.isEmpty());
+}
+
+void ChecksumTests::selectedEntryReportsWhetherItsFilenameMatched()
+{
+    const QString text = QStringLiteral("%1  other.iso\n%2  sample.iso\n")
+                             .arg(QString(64, QLatin1Char('a')), QString(64, QLatin1Char('b')));
+    const QList<ParsedChecksum> entries = parseChecksumEntries(text);
+    QCOMPARE(entries.size(), 2);
+
+    const auto named = selectChecksumEntry(entries, QStringLiteral("/downloads/sample.iso"));
+    QCOMPARE(named.entryMatch, EntryMatch::MatchesIso);
+    QCOMPARE(named.lineNumber, 2);
+
+    const auto renamed = selectChecksumEntry(entries, QStringLiteral("/downloads/sample (1).iso"));
+    QCOMPARE(renamed.entryMatch, EntryMatch::OtherFile);
+    QCOMPARE(renamed.lineNumber, 1);
+}
+
+void ChecksumTests::extractChecksumHandlesPastedText()
+{
+    const QString sha256 = QStringLiteral("0123456789abcdef").repeated(4);
+
+    QCOMPARE(extractChecksum(sha256.toUpper())->checksum, sha256);
+    QCOMPARE(extractChecksum(QStringLiteral("  %1\n").arg(sha256))->checksum, sha256);
+
+    // Groups separated by spaces or colons.
+    QString spaced;
+    QString colons;
+    for (qsizetype i = 0; i < sha256.size(); i += 8) {
+        spaced += sha256.mid(i, 8) + QLatin1Char(' ');
+        colons += (i ? QStringLiteral(":") : QString()) + sha256.mid(i, 8);
+    }
+    QCOMPARE(extractChecksum(spaced)->checksum, sha256);
+    QCOMPARE(extractChecksum(colons)->checksum, sha256);
+
+    // Whole lines, in the GNU and BSD layouts.
+    QCOMPARE(extractChecksum(QStringLiteral("%1  sample.iso").arg(sha256))->checksum, sha256);
+    const auto bsd = extractChecksum(QStringLiteral("SHA256 (sample.iso) = %1").arg(sha256));
+    QCOMPARE(bsd->checksum, sha256);
+    QCOMPARE(bsd->filename, QStringLiteral("sample.iso"));
+
+    // Several lines: the one for the ISO wins.
+    const QString other = QString(64, QLatin1Char('9'));
+    const auto picked = extractChecksum(
+        QStringLiteral("%1  other.iso\n%2  sample.iso").arg(other, sha256), QStringLiteral("/x/sample.iso"));
+    QCOMPARE(picked->checksum, sha256);
+
+    // Two whole checksums side by side are not one checksum of twice the length.
+    const auto twoChecksums = extractChecksum(QStringLiteral("%1 %2").arg(sha256, other));
+    QVERIFY(twoChecksums.has_value());
+    QCOMPARE(twoChecksums->algorithm, QStringLiteral("SHA256"));
+    QCOMPARE(twoChecksums->checksum, sha256);
+
+    // A bare 128-character checksum could be either type.
+    const auto shared = extractChecksum(QString(128, QLatin1Char('c')));
+    QCOMPARE(shared->alternatives, QStringList{QStringLiteral("BLAKE2b")});
+
+    QVERIFY(!extractChecksum(QStringLiteral("not a checksum")).has_value());
+    QVERIFY(!extractChecksum(QStringLiteral("abc123")).has_value());
+    QVERIFY(!extractChecksum(QString()).has_value());
+}
+
+void ChecksumTests::findEntryMatchingHashesRecognisesRenamedFile()
+{
+    const QString sha256 = QString(64, QLatin1Char('b'));
+    const QString blake2b = QString(128, QLatin1Char('c'));
+    const QList<ParsedChecksum> entries =
+        parseChecksumEntries(QStringLiteral("%1  other.iso\n%2  sample.iso\n%3  arch.iso\n")
+                                 .arg(QString(64, QLatin1Char('a')), sha256, blake2b));
+
+    const auto matched = findEntryMatchingHashes(entries, {{QStringLiteral("SHA256"), sha256}});
+    QVERIFY(matched.has_value());
+    QCOMPARE(matched->filename, QStringLiteral("sample.iso"));
+
+    // An untagged 128-character entry matches through its alternative, which
+    // then becomes its algorithm.
+    const auto viaAlternative = findEntryMatchingHashes(
+        entries, {{QStringLiteral("SHA512"), QString(128, QLatin1Char('0'))}, {QStringLiteral("BLAKE2b"), blake2b}});
+    QVERIFY(viaAlternative.has_value());
+    QCOMPARE(viaAlternative->algorithm, QStringLiteral("BLAKE2b"));
+    QVERIFY(viaAlternative->alternatives.isEmpty());
+
+    QVERIFY(!findEntryMatchingHashes(entries, {{QStringLiteral("SHA256"), QString(64, QLatin1Char('f'))}}));
 }
 
 void VerifierTests::mismatchIsReported()
@@ -1079,6 +1306,175 @@ void VerifierTests::singlePassReportsProgressOncePerChunk()
     for (qsizetype i = 1; i < reported.size(); ++i) {
         QVERIFY(reported.at(i) > reported.at(i - 1));
     }
+}
+
+void VerifierTests::blake2bMatchesReferenceAcrossChunks()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    const QByteArray data = varyingBytes((17 * 1024 * 1024) + 4321);
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("large.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const QString expected =
+        QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Blake2b_512).toHex());
+    QCOMPARE(calculateFileHash(filePath, QStringLiteral("BLAKE2b")), expected);
+    // The native backend (OpenSSL) and Qt's agree.
+    QCOMPARE(
+        bench::hashWithBackend(filePath, {QStringLiteral("BLAKE2b")}, false).value(QStringLiteral("BLAKE2b")),
+        expected);
+}
+
+void VerifierTests::acceptedAlternativeCanMatch()
+{
+    QTemporaryDir tempDir;
+    const QByteArray data = "iso integrity test data";
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("sample.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const QString blake2b =
+        QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Blake2b_512).toHex());
+    const auto result = verifyChecksum(
+        filePath, blake2b, QStringLiteral("SHA512"), {}, {}, {}, IoPolicy::Buffered, {QStringLiteral("BLAKE2b")});
+
+    QCOMPARE(result.status, VerificationStatus::Match);
+    QCOMPARE(result.algorithm, QStringLiteral("BLAKE2b"));
+    QCOMPARE(result.computedHash, blake2b);
+    QVERIFY(result.computedHashes.contains(QStringLiteral("SHA512")));
+
+    // Without the alternative, the same checksum is a mismatch: the bug this
+    // guards against.
+    QCOMPARE(verifyChecksum(filePath, blake2b, QStringLiteral("SHA512")).status, VerificationStatus::Mismatch);
+}
+
+void VerifierTests::mismatchAgainstAlternativesNamesThemAll()
+{
+    QTemporaryDir tempDir;
+    const QString filePath = writeSampleFile(tempDir, QByteArray("data"), QStringLiteral("sample.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const auto result = verifyChecksum(
+        filePath,
+        QString(128, QLatin1Char('0')),
+        QStringLiteral("SHA512"),
+        {},
+        {},
+        {},
+        IoPolicy::Buffered,
+        {QStringLiteral("BLAKE2b")});
+    QCOMPARE(result.status, VerificationStatus::Mismatch);
+    QCOMPARE(result.algorithm, QStringLiteral("SHA512"));
+    QVERIFY(result.message.contains(QStringLiteral("SHA512 and BLAKE2b")));
+}
+
+void VerifierTests::alternativeOfAnotherLengthIsIgnored()
+{
+    QTemporaryDir tempDir;
+    const QByteArray data = "data";
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("sample.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    const auto result = verifyChecksum(
+        filePath, sha256, QStringLiteral("SHA256"), {}, {}, {}, IoPolicy::Buffered, {QStringLiteral("MD5")});
+    QCOMPARE(result.status, VerificationStatus::Match);
+    QVERIFY(!result.computedHashes.contains(QStringLiteral("MD5")));
+}
+
+void VerifierTests::compareChecksumMatchesVerifyChecksum()
+{
+    const QHash<QString, QString> computed{
+        {QStringLiteral("SHA512"), QString(128, QLatin1Char('1'))},
+        {QStringLiteral("BLAKE2b"), QString(128, QLatin1Char('2'))}};
+    const QStringList accepted{QStringLiteral("SHA512"), QStringLiteral("BLAKE2b")};
+
+    const auto match = compareChecksum(QString(128, QLatin1Char('2')).toUpper(), accepted, computed);
+    QCOMPARE(match.status, VerificationStatus::Match);
+    QCOMPARE(match.algorithm, QStringLiteral("BLAKE2b"));
+
+    const auto mismatch = compareChecksum(QString(128, QLatin1Char('3')), accepted, computed);
+    QCOMPARE(mismatch.status, VerificationStatus::Mismatch);
+    QCOMPARE(mismatch.algorithm, QStringLiteral("SHA512"));
+    QCOMPARE(mismatch.computedHash, QString(128, QLatin1Char('1')));
+
+    QCOMPARE(compareChecksum(QString(), accepted, computed).status, VerificationStatus::Generated);
+}
+
+void VerifierTests::renamedDownloadIsReconciledWithItsListing()
+{
+    QTemporaryDir tempDir;
+    const QByteArray data = "iso integrity test data";
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("distro (1).iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    const QList<ParsedChecksum> listing = parseChecksumEntries(
+        QStringLiteral("%1  other.iso\n%2  distro.iso\n").arg(QString(64, QLatin1Char('a')), sha256));
+    const ParsedChecksum selected = selectChecksumEntry(listing, filePath);
+    QCOMPARE(selected.entryMatch, EntryMatch::OtherFile);
+
+    auto result = verifyChecksum(filePath, selected.checksum, selected.algorithm);
+    QCOMPARE(result.status, VerificationStatus::Mismatch);
+
+    ParsedChecksum renamedEntry;
+    const QString note = reconcileWithListing(result, selected, listing, QStringLiteral("SHA256SUMS"), &renamedEntry);
+    QVERIFY(note.isEmpty());
+    QCOMPARE(result.status, VerificationStatus::Match);
+    QVERIFY(result.matches.value_or(false));
+    QVERIFY(result.message.contains(QStringLiteral("distro.iso")));
+    QCOMPARE(renamedEntry.lineNumber, 2);
+}
+
+void VerifierTests::namedEntryMismatchNotesTheEntryThatMatches()
+{
+    QTemporaryDir tempDir;
+    const QByteArray data = "iso integrity test data";
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("desktop.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    const QString sha256 = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    const QList<ParsedChecksum> listing = parseChecksumEntries(
+        QStringLiteral("%1  desktop.iso\n%2  server.iso\n").arg(QString(64, QLatin1Char('a')), sha256));
+    const ParsedChecksum selected = selectChecksumEntry(listing, filePath);
+    QCOMPARE(selected.entryMatch, EntryMatch::MatchesIso);
+
+    auto result = verifyChecksum(filePath, selected.checksum, selected.algorithm);
+    const QString note = reconcileWithListing(result, selected, listing, QStringLiteral("SHA256SUMS"));
+    // Its own entry did not match, so the verdict stands; the note says what it is.
+    QCOMPARE(result.status, VerificationStatus::Mismatch);
+    QVERIFY(note.contains(QStringLiteral("server.iso")));
+}
+
+void VerifierTests::fileChangedDuringReadIsReported()
+{
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    // Several read buffers' worth, so the change lands mid-read.
+    const QByteArray data = varyingBytes(20 * 1024 * 1024);
+    const QString filePath = writeSampleFile(tempDir, data, QStringLiteral("downloading.iso"));
+    QVERIFY(!filePath.isEmpty());
+
+    // Rewritten in place with its size unchanged, as a download manager that
+    // preallocates the whole file does while it fills it in. The timestamp is
+    // moved explicitly so the test does not depend on the clock ticking.
+    bool changed = false;
+    const auto result = verifyChecksum(filePath, QString(64, QLatin1Char('0')), QStringLiteral("SHA256"), [&](qint64) {
+        if (changed) {
+            return;
+        }
+        changed = true;
+        QFile file(filePath);
+        if (file.open(QIODevice::ReadWrite)) {
+            file.write("X");
+            file.setFileTime(QFileInfo(filePath).lastModified().addSecs(10), QFileDevice::FileModificationTime);
+        }
+    });
+
+    QVERIFY(changed);
+    QCOMPARE(result.status, VerificationStatus::Error);
+    QVERIFY2(result.message.contains(QStringLiteral("changed while")), qPrintable(result.message));
 }
 
 int main(int argc, char* argv[])
