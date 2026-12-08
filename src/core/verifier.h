@@ -33,6 +33,23 @@ struct VerificationResult {
     // The algorithm computedHash belongs to. On a match against one of the
     // accepted alternatives, that alternative rather than the one requested.
     QString algorithm;
+    // The raw digests of each TrailingDigestRequest, in the order requested.
+    QList<QByteArray> trailingDigests;
+};
+
+// A digest of the file followed by `trailer`, which is what an OpenPGP
+// signature over the file is made from. Computed in the same read as the
+// checksums, so checking a signature over an image costs no second read.
+struct TrailingDigestRequest {
+    QCryptographicHash::Algorithm algorithm;
+    QByteArray trailer;
+};
+
+struct FileDigests {
+    // Hexadecimal, keyed by algorithm name.
+    QHash<QString, QString> hashes;
+    // Raw, one per TrailingDigestRequest.
+    QList<QByteArray> trailing;
 };
 
 // How reading the file interacts with the operating system's page cache.
@@ -77,6 +94,15 @@ QHash<QString, QString> calculateFileHashes(
     CancelToken cancelToken = {},
     IoPolicy ioPolicy = IoPolicy::Buffered);
 
+// calculateFileHashes(), and the trailing digests too, from the same read.
+FileDigests calculateFileDigests(
+    const QString& filePath,
+    const QStringList& algorithms,
+    const QList<TrailingDigestRequest>& trailing,
+    ProgressCallback progressCallback = {},
+    CancelToken cancelToken = {},
+    IoPolicy ioPolicy = IoPolicy::Buffered);
+
 // Never throws: I/O and hashing failures come back as VerificationStatus::Error.
 // Algorithms named in alsoCompute are computed in the same pass and returned in
 // VerificationResult::computedHashes, but not compared against the expected
@@ -87,6 +113,8 @@ QHash<QString, QString> calculateFileHashes(
 // characters). Each is computed in the same pass, and a match against any of
 // them is a match; VerificationResult::algorithm says which one it was. Names
 // whose checksum length differs from `algorithm`'s are ignored.
+//
+// trailingDigests come back in VerificationResult::trailingDigests.
 VerificationResult verifyChecksum(
     const QString& filePath,
     const QString& expectedChecksum,
@@ -95,7 +123,8 @@ VerificationResult verifyChecksum(
     CancelToken cancelToken = {},
     const QStringList& alsoCompute = {},
     IoPolicy ioPolicy = IoPolicy::Buffered,
-    const QStringList& acceptedAlternatives = {});
+    const QStringList& acceptedAlternatives = {},
+    const QList<TrailingDigestRequest>& trailingDigests = {});
 
 // The verdict verifyChecksum() reaches once the digests are in hand, for callers
 // that already hold them (the GUI answers from digests an earlier run computed

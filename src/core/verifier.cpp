@@ -788,6 +788,22 @@ struct NamedHasher {
     std::unique_ptr<Hasher> hasher;
 };
 
+// The backend's name for a Qt algorithm, for the native hashers; empty when
+// they do not cover it.
+QString nativeName(QCryptographicHash::Algorithm algorithm)
+{
+    switch (algorithm) {
+    case QCryptographicHash::Sha256:
+        return QStringLiteral("SHA256");
+    case QCryptographicHash::Sha512:
+        return QStringLiteral("SHA512");
+    case QCryptographicHash::Sha1:
+        return QStringLiteral("SHA1");
+    default:
+        return {};
+    }
+}
+
 // Feeds one chunk to every digest at once.
 //
 // A single digest cannot be split across cores — Merkle-Damgard chaining makes
@@ -931,27 +947,36 @@ class ParallelDigest {
     bool stop_ = false;
 };
 
-// Reads the file once and feeds every chunk to all requested digests.
-QHash<QString, QString> hashInOnePass(
+// Reads the file once and feeds every chunk to all requested digests: the
+// named algorithms, then each trailing digest, which also hashes its trailer
+// once the file is done.
+FileDigests hashInOnePass(
     ChunkSource& source,
     const QStringList& algorithms,
+    const QList<TrailingDigestRequest>& trailing,
     bool useNativeBackends,
     const ProgressCallback& progressCallback,
     const CancelToken& cancelToken)
 {
     const auto& hashes = supportedHashes();
     std::vector<NamedHasher> hashers;
-    hashers.reserve(static_cast<size_t>(algorithms.size()));
+    hashers.reserve(static_cast<size_t>(algorithms.size() + trailing.size()));
 
-    for (const QString& algorithm : algorithms) {
+    const auto makeHasher = [useNativeBackends](const QString& name, QCryptographicHash::Algorithm algorithm) {
         std::unique_ptr<Hasher> hasher;
-        if (useNativeBackends) {
-            hasher = makeNativeHasher(algorithm);
+        if (useNativeBackends && !name.isEmpty()) {
+            hasher = makeNativeHasher(name);
         }
         if (!hasher) {
-            hasher = std::make_unique<QtHasher>(hashes.value(algorithm).qtAlgorithm);
+            hasher = std::make_unique<QtHasher>(algorithm);
         }
-        hashers.push_back(NamedHasher{algorithm, std::move(hasher)});
+        return hasher;
+    };
+    for (const QString& algorithm : algorithms) {
+        hashers.push_back(NamedHasher{algorithm, makeHasher(algorithm, hashes.value(algorithm).qtAlgorithm)});
+    }
+    for (const TrailingDigestRequest& request : trailing) {
+        hashers.push_back(NamedHasher{{}, makeHasher(nativeName(request.algorithm), request.algorithm)});
     }
 
     qint64 bytesRead = 0;
@@ -971,10 +996,18 @@ QHash<QString, QString> hashInOnePass(
             cancelToken);
     }
 
-    QHash<QString, QString> results;
-    results.reserve(static_cast<qsizetype>(hashers.size()));
-    for (NamedHasher& entry : hashers) {
-        results.insert(entry.algorithm, QString::fromLatin1(entry.hasher->finish().toHex()));
+    FileDigests results;
+    results.hashes.reserve(algorithms.size());
+    for (size_t index = 0; index < hashers.size(); ++index) {
+        NamedHasher& entry = hashers[index];
+        const auto trailingIndex = static_cast<qsizetype>(index) - algorithms.size();
+        if (trailingIndex < 0) {
+            results.hashes.insert(entry.algorithm, QString::fromLatin1(entry.hasher->finish().toHex()));
+        } else {
+            const QByteArray& trailer = trailing.at(trailingIndex).trailer;
+            entry.hasher->update(trailer.constData(), trailer.size());
+            results.trailing.append(entry.hasher->finish());
+        }
     }
     return results;
 }
@@ -1026,9 +1059,10 @@ void throwIfChangedSince(const QString& filePath, const FileSnapshot& before)
 
 } // namespace
 
-QHash<QString, QString> calculateFileHashes(
+FileDigests calculateFileDigests(
     const QString& filePath,
     const QStringList& algorithms,
+    const QList<TrailingDigestRequest>& trailing,
     ProgressCallback progressCallback,
     CancelToken cancelToken,
     IoPolicy ioPolicy)
@@ -1036,10 +1070,10 @@ QHash<QString, QString> calculateFileHashes(
     const QStringList requested = normalizeAlgorithmList(algorithms);
     const FileSnapshot before = FileSnapshot::of(filePath);
 
-    QHash<QString, QString> hashes;
+    FileDigests digests;
     try {
         auto source = makeChunkSource(filePath, ioPolicy, cancelToken);
-        hashes = hashInOnePass(*source, requested, true, progressCallback, cancelToken);
+        digests = hashInOnePass(*source, requested, trailing, true, progressCallback, cancelToken);
     } catch (const NativeBackendError&) {
         // Restart the whole pass on Qt hashing, from a fresh source. The
         // listener is told progress rewound, otherwise it keeps comparing
@@ -1049,11 +1083,22 @@ QHash<QString, QString> calculateFileHashes(
         if (progressCallback) {
             progressCallback(0);
         }
-        hashes = hashInOnePass(*source, requested, false, progressCallback, cancelToken);
+        digests = hashInOnePass(*source, requested, trailing, false, progressCallback, cancelToken);
     }
 
     throwIfChangedSince(filePath, before);
-    return hashes;
+    return digests;
+}
+
+QHash<QString, QString> calculateFileHashes(
+    const QString& filePath,
+    const QStringList& algorithms,
+    ProgressCallback progressCallback,
+    CancelToken cancelToken,
+    IoPolicy ioPolicy)
+{
+    return calculateFileDigests(filePath, algorithms, {}, std::move(progressCallback), std::move(cancelToken), ioPolicy)
+        .hashes;
 }
 
 QString calculateFileHash(
@@ -1075,7 +1120,8 @@ VerificationResult verifyChecksum(
     CancelToken cancelToken,
     const QStringList& alsoCompute,
     IoPolicy ioPolicy,
-    const QStringList& acceptedAlternatives)
+    const QStringList& acceptedAlternatives,
+    const QList<TrailingDigestRequest>& trailingDigests)
 {
     const auto errorResult = [&algorithm](const QString& message) {
         VerificationResult result;
@@ -1120,7 +1166,7 @@ VerificationResult verifyChecksum(
         }
     }
 
-    QHash<QString, QString> computedHashes;
+    FileDigests digests;
     try {
         QStringList requested = accepted;
         for (const QString& extra : alsoCompute) {
@@ -1128,7 +1174,8 @@ VerificationResult verifyChecksum(
                 requested.append(extra);
             }
         }
-        computedHashes = calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
+        digests = calculateFileDigests(
+            filePath, requested, trailingDigests, std::move(progressCallback), cancelToken, ioPolicy);
     } catch (const HashCancelledException&) {
         VerificationResult result;
         result.status = VerificationStatus::Cancelled;
@@ -1139,7 +1186,9 @@ VerificationResult verifyChecksum(
         return errorResult(QString::fromUtf8(error.what()));
     }
 
-    return compareChecksum(normalizedExpected, accepted, computedHashes);
+    VerificationResult result = compareChecksum(normalizedExpected, accepted, digests.hashes);
+    result.trailingDigests = digests.trailing;
+    return result;
 }
 
 VerificationResult compareChecksum(
@@ -1200,7 +1249,7 @@ QHash<QString, QString> hashWithBackend(
 {
     const QStringList requested = normalizeAlgorithmList(algorithms);
     auto source = makeChunkSource(filePath, useUnbufferedIo ? IoPolicy::Unbuffered : IoPolicy::Buffered, cancelToken);
-    return hashInOnePass(*source, requested, useNativeBackends, {}, cancelToken);
+    return hashInOnePass(*source, requested, {}, useNativeBackends, {}, cancelToken).hashes;
 }
 
 bool unbufferedIoAvailable(const QString& filePath)

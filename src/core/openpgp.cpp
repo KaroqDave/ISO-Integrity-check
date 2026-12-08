@@ -6,6 +6,7 @@
 #include <QTimeZone>
 
 #include <algorithm>
+#include <functional>
 #include <stdexcept>
 
 namespace iso::pgp {
@@ -594,23 +595,34 @@ QString hashAlgorithmName(int id)
     }
 }
 
-// Whether `signature` is a valid signature by `key` over `content`, the data
-// it signs. The signature's own trailer is appended here.
-bool signatureMatches(const Signature& signature, const KeyMaterial& key, const QByteArray& content)
+// What a version 4 signature hashes after the data it signs: its own hashed
+// part, then 0x04 0xff and that part's length.
+QByteArray signatureTrailer(const Signature& signature)
+{
+    return signature.hashedPart + QByteArrayLiteral("\x04\xff") +
+           bigEndian(static_cast<quint32>(signature.hashedPart.size()), 4);
+}
+
+// The digest a signature over `content` is made from. Empty for a hash
+// algorithm this app does not implement.
+QByteArray signatureDigest(const Signature& signature, const QByteArray& content)
 {
     const auto qtAlgorithm = qtHashAlgorithm(signature.hashAlgorithm);
-    const auto digestId = digestAlgorithm(signature.hashAlgorithm);
-    if (!qtAlgorithm || !digestId) {
-        return false;
+    if (!qtAlgorithm) {
+        return {};
     }
-
     QCryptographicHash hash(*qtAlgorithm);
     hash.addData(content);
-    hash.addData(signature.hashedPart);
-    hash.addData(QByteArrayView("\x04\xff", 2));
-    hash.addData(bigEndian(static_cast<quint32>(signature.hashedPart.size()), 4));
-    const QByteArray digest = hash.result();
-    if (digest.left(2) != signature.left16) {
+    hash.addData(signatureTrailer(signature));
+    return hash.result();
+}
+
+// Whether `signature` is a valid signature by `key`, given the digest it was
+// made from (the signed data followed by the signature's trailer).
+bool digestMatches(const Signature& signature, const KeyMaterial& key, const QByteArray& digest)
+{
+    const auto digestId = digestAlgorithm(signature.hashAlgorithm);
+    if (!digestId || digest.isEmpty() || digest.left(2) != signature.left16) {
         return false;
     }
 
@@ -623,6 +635,13 @@ bool signatureMatches(const Signature& signature, const KeyMaterial& key, const 
         return crypto::verifyEd25519(key.ed25519Key, signature.ed25519Signature, digest);
     }
     return false;
+}
+
+// Whether `signature` is a valid signature by `key` over `content`, the data
+// it signs.
+bool signatureMatches(const Signature& signature, const KeyMaterial& key, const QByteArray& content)
+{
+    return digestMatches(signature, key, signatureDigest(signature, content));
 }
 
 bool mayBeIssuedBy(const Signature& signature, const KeyMaterial& key)
@@ -867,19 +886,27 @@ QString issuerLabel(const Signature& signature)
     return {};
 }
 
-SignatureVerdict evaluateDocumentSignature(
-    const Signature& signature,
-    const QByteArray& binaryContent,
-    const QByteArray& textContent,
-    const QList<PublicKey>& keys,
-    qint64 now)
-{
+// The digest a document signature was made from, or nullopt while the file it
+// signs has yet to be read.
+using DigestSource = std::function<std::optional<QByteArray>(const Signature&)>;
+
+struct Evaluation {
     SignatureVerdict verdict;
+    // Only reading the file can settle it: a trusted key may have made it.
+    // `verdict.signer` is that key.
+    bool pending = false;
+};
+
+Evaluation evaluateDocumentSignature(
+    const Signature& signature, const DigestSource& digestFor, const QList<PublicKey>& keys, qint64 now)
+{
+    Evaluation evaluation;
+    SignatureVerdict& verdict = evaluation.verdict;
     verdict.issuer = issuerLabel(signature);
-    const auto conclude = [&verdict](SignatureStatus status, const QString& message) {
-        verdict.status = status;
-        verdict.message = message;
-        return verdict;
+    const auto conclude = [&evaluation](SignatureStatus status, const QString& message) {
+        evaluation.verdict.status = status;
+        evaluation.verdict.message = message;
+        return evaluation;
     };
 
     if (signature.version != 4) {
@@ -937,7 +964,16 @@ SignatureVerdict evaluateDocumentSignature(
                 .arg(hashAlgorithmName(signature.hashAlgorithm)));
     }
 
-    const QByteArray& content = signature.type == SignatureText ? textContent : binaryContent;
+    const std::optional<QByteArray> digest = digestFor(signature);
+    if (!digest) {
+        evaluation.pending = true;
+        verdict.signer = *candidates.first().key;
+        return conclude(
+            SignatureStatus::Unsupported,
+            QStringLiteral("Signed by %1, a key you trust. The signature is checked when the file is read.")
+                .arg(verdict.signer->displayName()));
+    }
+
     const Candidate* verifiedBy = nullptr;
     const Candidate* uncheckable = nullptr;
     for (const Candidate& candidate : candidates) {
@@ -945,7 +981,7 @@ SignatureVerdict evaluateDocumentSignature(
             uncheckable = &candidate;
             continue;
         }
-        if (signatureMatches(signature, *candidate.material, content)) {
+        if (digestMatches(signature, *candidate.material, *digest)) {
             verifiedBy = &candidate;
             break;
         }
@@ -1020,21 +1056,25 @@ SignatureVerdict evaluateDocumentSignature(
         SignatureStatus::Valid, QStringLiteral("Good signature from %1, made on %2.").arg(name, formatDate(created)));
 }
 
-int verdictRank(SignatureStatus status)
+int evaluationRank(const Evaluation& evaluation)
 {
-    switch (status) {
+    if (evaluation.pending) {
+        // Behind a verdict that is already good or bad, ahead of the rest.
+        return 2;
+    }
+    switch (evaluation.verdict.status) {
     case SignatureStatus::Invalid:
         return 0;
     case SignatureStatus::Valid:
         return 1;
     case SignatureStatus::UnknownKey:
-        return 2;
-    case SignatureStatus::Unsupported:
         return 3;
-    case SignatureStatus::Malformed:
+    case SignatureStatus::Unsupported:
         return 4;
+    case SignatureStatus::Malformed:
+        return 5;
     }
-    return 5;
+    return 6;
 }
 
 QList<Signature> readSignatures(const QByteArray& data)
@@ -1053,19 +1093,85 @@ QList<Signature> readSignatures(const QByteArray& data)
     return signatures;
 }
 
-SignatureVerdict evaluateAll(
+Evaluation evaluateAll(
     const QList<Signature>& signatures,
-    const QByteArray& binaryContent,
-    const QByteArray& textContent,
+    const DigestSource& digestFor,
     const QList<PublicKey>& keys,
     const QDateTime& now)
 {
-    std::optional<SignatureVerdict> best;
+    std::optional<Evaluation> best;
     for (const Signature& signature : signatures) {
-        SignatureVerdict verdict =
-            evaluateDocumentSignature(signature, binaryContent, textContent, keys, now.toSecsSinceEpoch());
-        if (!best || verdictRank(verdict.status) < verdictRank(best->status)) {
-            best = verdict;
+        Evaluation evaluation = evaluateDocumentSignature(signature, digestFor, keys, now.toSecsSinceEpoch());
+        if (!best || evaluationRank(evaluation) < evaluationRank(*best)) {
+            best = evaluation;
+        }
+    }
+    return *best;
+}
+
+// Digests of data held in memory, as binary or canonical text.
+DigestSource inMemoryDigests(const QByteArray& binaryContent, const QByteArray& textContent)
+{
+    return [&binaryContent, &textContent](const Signature& signature) -> std::optional<QByteArray> {
+        return signatureDigest(signature, signature.type == SignatureText ? textContent : binaryContent);
+    };
+}
+
+// A signature over a file read in one pass can only be checked if it treats
+// the file as binary: a text signature hashes it with its line endings changed.
+std::optional<DigestRequest> streamedRequest(const Signature& signature)
+{
+    const auto algorithm = qtHashAlgorithm(signature.hashAlgorithm);
+    if (signature.version != 4 || signature.type != SignatureBinary || !algorithm ||
+        signature.hashAlgorithm == HashSha1) {
+        return std::nullopt;
+    }
+    return DigestRequest{*algorithm, signatureTrailer(signature)};
+}
+
+// Text signatures cannot be checked over a streamed file; they are reported
+// as such rather than as unknown or pending.
+std::optional<Evaluation> unstreamable(const Signature& signature)
+{
+    if (signature.version == 4 && signature.type == SignatureText) {
+        Evaluation evaluation;
+        evaluation.verdict.issuer = issuerLabel(signature);
+        evaluation.verdict.status = SignatureStatus::Unsupported;
+        evaluation.verdict.message = QStringLiteral(
+            "This is a signature made for text files, which changes line endings before hashing, so it cannot be "
+            "checked over a disk image.");
+        return evaluation;
+    }
+    return std::nullopt;
+}
+
+Evaluation evaluateStreamed(
+    const QList<Signature>& signatures,
+    const QList<DigestRequest>& requests,
+    const QList<QByteArray>& digests,
+    const QList<PublicKey>& keys,
+    const QDateTime& now)
+{
+    const DigestSource digestFor = [&requests, &digests](const Signature& signature) -> std::optional<QByteArray> {
+        // Signatures that are never hashed for (an unsupported hash, SHA-1,
+        // another version) are settled before their digest is asked for.
+        const auto request = streamedRequest(signature);
+        if (!request) {
+            return std::nullopt;
+        }
+        const qsizetype index = requests.indexOf(*request);
+        if (index < 0 || index >= digests.size()) {
+            return std::nullopt;
+        }
+        return digests.at(index);
+    };
+
+    std::optional<Evaluation> best;
+    for (const Signature& signature : signatures) {
+        Evaluation evaluation = unstreamable(signature).value_or(
+            evaluateDocumentSignature(signature, digestFor, keys, now.toSecsSinceEpoch()));
+        if (!best || evaluationRank(evaluation) < evaluationRank(*best)) {
+            best = evaluation;
         }
     }
     return *best;
@@ -1309,7 +1415,62 @@ verifyDetached(const QByteArray& data, const QByteArray& signature, const QList<
     } catch (const MalformedData& error) {
         return malformedVerdict(QString::fromUtf8(error.what()));
     }
-    return evaluateAll(signatures, data, withCrLfLineEndings(data), keys, now);
+    const QByteArray text = withCrLfLineEndings(data);
+    return evaluateAll(signatures, inMemoryDigests(data, text), keys, now).verdict;
+}
+
+QList<DigestRequest> digestRequests(const QByteArray& signature)
+{
+    QList<DigestRequest> requests;
+    try {
+        for (const Signature& parsed : readSignatures(signature)) {
+            const auto request = streamedRequest(parsed);
+            if (request && !requests.contains(*request)) {
+                requests.append(*request);
+            }
+        }
+    } catch (const MalformedData&) {
+    }
+    return requests;
+}
+
+DetachedPreview previewDetached(const QByteArray& signature, const QList<PublicKey>& keys, const QDateTime& now)
+{
+    DetachedPreview preview;
+    QList<Signature> signatures;
+    try {
+        signatures = readSignatures(signature);
+    } catch (const MalformedData& error) {
+        preview.settled = malformedVerdict(QString::fromUtf8(error.what()));
+        return preview;
+    }
+    const Evaluation evaluation = evaluateStreamed(signatures, digestRequests(signature), {}, keys, now);
+    preview.issuer = evaluation.verdict.issuer;
+    if (evaluation.pending) {
+        preview.expectedSigner = evaluation.verdict.signer;
+    } else {
+        preview.settled = evaluation.verdict;
+    }
+    return preview;
+}
+
+SignatureVerdict verifyDetachedDigests(
+    const QByteArray& signature, const QList<QByteArray>& digests, const QList<PublicKey>& keys, const QDateTime& now)
+{
+    QList<Signature> signatures;
+    try {
+        signatures = readSignatures(signature);
+    } catch (const MalformedData& error) {
+        return malformedVerdict(QString::fromUtf8(error.what()));
+    }
+    const Evaluation evaluation = evaluateStreamed(signatures, digestRequests(signature), digests, keys, now);
+    if (evaluation.pending) {
+        SignatureVerdict verdict = evaluation.verdict;
+        verdict.status = SignatureStatus::Unsupported;
+        verdict.message = QStringLiteral("The file was not hashed the way its signature needs, so it was not checked.");
+        return verdict;
+    }
+    return evaluation.verdict;
 }
 
 bool looksClearsigned(const QByteArray& document)
@@ -1338,7 +1499,7 @@ SignatureVerdict verifyClearsigned(const QByteArray& document, const QList<Publi
         return malformedVerdict(QString::fromUtf8(error.what()));
     }
     // Clearsigned text is always signed in its canonical text form.
-    return evaluateAll(signatures, parts->canonical, parts->canonical, keys, now);
+    return evaluateAll(signatures, inMemoryDigests(parts->canonical, parts->canonical), keys, now).verdict;
 }
 
 } // namespace iso::pgp

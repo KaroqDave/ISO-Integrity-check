@@ -10,7 +10,6 @@
 #include <utility>
 
 namespace iso {
-namespace {
 
 QByteArray readSmallFile(const QString& path, qint64 maxSize, const QString& description)
 {
@@ -32,8 +31,6 @@ QByteArray readSmallFile(const QString& path, qint64 maxSize, const QString& des
     return file.readAll();
 }
 
-} // namespace
-
 TrustedKeyStore::TrustedKeyStore(QString directory) : directory_(std::move(directory)) {}
 
 QString TrustedKeyStore::defaultDirectory()
@@ -47,9 +44,9 @@ QString TrustedKeyStore::directory() const
     return directory_;
 }
 
-QString TrustedKeyStore::filePath(const QString& fingerprint) const
+QString TrustedKeyStore::filePath(const QString& fingerprint, const QString& extension) const
 {
-    return QDir(directory_).filePath(fingerprint.toUpper() + QStringLiteral(".pgp"));
+    return QDir(directory_).filePath(fingerprint.toUpper() + QLatin1Char('.') + extension);
 }
 
 QList<pgp::PublicKey> TrustedKeyStore::keys() const
@@ -73,32 +70,67 @@ QList<pgp::PublicKey> TrustedKeyStore::keys() const
     return keys;
 }
 
-bool TrustedKeyStore::contains(const QString& fingerprint) const
+QList<cosign::PublicKey> TrustedKeyStore::cosignKeys() const
 {
-    return QFileInfo(filePath(fingerprint)).isFile();
+    QList<cosign::PublicKey> keys;
+    const QDir dir(directory_);
+    const QStringList files = dir.entryList({QStringLiteral("*.pem")}, QDir::Files, QDir::Name);
+    for (const QString& name : files) {
+        try {
+            const cosign::PublicKey key = readCosignKeyFile(dir.filePath(name));
+            if (key.fingerprint() == QFileInfo(name).completeBaseName().toUpper()) {
+                keys.append(key);
+            }
+        } catch (const std::exception&) {
+        }
+    }
+    return keys;
 }
 
-void TrustedKeyStore::add(const pgp::PublicKey& key)
+bool TrustedKeyStore::contains(const QString& fingerprint) const
+{
+    return QFileInfo(filePath(fingerprint)).isFile() ||
+           QFileInfo(filePath(fingerprint, QStringLiteral("pem"))).isFile();
+}
+
+void TrustedKeyStore::save(const QString& path, const QByteArray& contents) const
 {
     if (!QDir().mkpath(directory_)) {
         throw std::runtime_error(
             QStringLiteral("The folder for trusted keys could not be created: %1").arg(directory_).toStdString());
     }
-    QSaveFile file(filePath(key.fingerprint()));
-    if (!file.open(QIODevice::WriteOnly) || file.write(key.packets) != key.packets.size() || !file.commit()) {
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
         throw std::runtime_error(
             QStringLiteral("The key could not be saved: %1").arg(file.errorString()).toStdString());
     }
 }
 
+void TrustedKeyStore::add(const pgp::PublicKey& key)
+{
+    save(filePath(key.fingerprint()), key.packets);
+}
+
+void TrustedKeyStore::add(const cosign::PublicKey& key)
+{
+    save(filePath(key.fingerprint(), QStringLiteral("pem")), key.toPem());
+}
+
 bool TrustedKeyStore::remove(const QString& fingerprint)
 {
-    return QFile::remove(filePath(fingerprint));
+    const bool removedOpenPgp = QFile::remove(filePath(fingerprint));
+    const bool removedCosign = QFile::remove(filePath(fingerprint, QStringLiteral("pem")));
+    return removedOpenPgp || removedCosign;
 }
 
 QList<pgp::PublicKey> readKeyFile(const QString& path)
 {
     return pgp::readPublicKeys(readSmallFile(path, MaxKeyFileSize, QStringLiteral("key file")));
+}
+
+cosign::PublicKey readCosignKeyFile(const QString& path)
+{
+    return cosign::readPublicKey(readSmallFile(path, MaxKeyFileSize, QStringLiteral("key file")));
 }
 
 QString findDetachedSignature(const QString& checksumPath)

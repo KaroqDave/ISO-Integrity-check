@@ -2,8 +2,9 @@
 
 #include <QByteArray>
 
-// Signature verification for the two public-key algorithms that sign Linux
-// distribution checksum files: RSA (by far the most common) and Ed25519.
+// Signature verification for the public-key algorithms that sign Linux
+// distribution downloads: RSA (by far the most common) and Ed25519 in OpenPGP,
+// and ECDSA over P-256, which cosign signs with.
 //
 // Self-contained rather than built on OpenSSL or Windows CNG: CNG has no
 // Ed25519, the Qt fallback build has neither, and a single implementation is
@@ -34,6 +35,14 @@ bool verifyRsaPkcs1(
     const QByteArray& signature,
     DigestAlgorithm algorithm,
     const QByteArray& digest);
+
+// ECDSA verification over NIST P-256 (FIPS 186-5, section 6.4.2) of the
+// signature (r, s), big-endian unsigned integers, over `digest`, by a public
+// key given as an uncompressed point: 0x04, then X and Y in 32 bytes each.
+// Rejects a key that is not a point on the curve, and r or s outside
+// [1, n - 1]. As the standard requires, only the leftmost 256 bits of a longer
+// digest are used; cosign signs a SHA-256 digest, which is that long.
+bool verifyEcdsaP256(const QByteArray& publicKey, const QByteArray& r, const QByteArray& s, const QByteArray& digest);
 
 // Ed25519 verification (RFC 8032, section 5.1.7) of the 64-byte `signature`
 // (R followed by S) over `message` by the 32-byte `publicKey`. Rejects a

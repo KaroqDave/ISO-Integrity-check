@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/cosign.h"
 #include "core/openpgp.h"
 
 #include <QDateTime>
@@ -12,8 +13,9 @@ namespace iso {
 constexpr qint64 MaxKeyFileSize = 4 * 1024 * 1024;
 constexpr qint64 MaxSignatureFileSize = 256 * 1024;
 
-// The publishers' public keys the user has chosen to trust, one binary key
-// file each in a folder the app and the command-line tool share.
+// The publishers' public keys the user has chosen to trust, one file each in a
+// folder the app and the command-line tool share: OpenPGP keys in binary as
+// <fingerprint>.pgp, cosign keys as <SHA-256 of the key>.pem.
 //
 // Trust is the user's decision, made by comparing a key's fingerprint with the
 // one the publisher lists on its website. A key that arrived with the download
@@ -28,13 +30,16 @@ class TrustedKeyStore {
 
     // Every stored key that still reads; a damaged file is skipped.
     QList<pgp::PublicKey> keys() const;
+    QList<cosign::PublicKey> cosignKeys() const;
     bool contains(const QString& fingerprint) const;
-    // Throws std::runtime_error when the key cannot be saved.
+    // Throw std::runtime_error when the key cannot be saved.
     void add(const pgp::PublicKey& key);
+    void add(const cosign::PublicKey& key);
     bool remove(const QString& fingerprint);
 
   private:
-    QString filePath(const QString& fingerprint) const;
+    QString filePath(const QString& fingerprint, const QString& extension = QStringLiteral("pgp")) const;
+    void save(const QString& path, const QByteArray& contents) const;
 
     QString directory_;
 };
@@ -42,6 +47,13 @@ class TrustedKeyStore {
 // Reads the public keys in a key file. Throws std::runtime_error, with a
 // sentence fit to show, when the file cannot be read or holds no usable key.
 QList<pgp::PublicKey> readKeyFile(const QString& path);
+// The same for a cosign public key (cosign.pub).
+cosign::PublicKey readCosignKeyFile(const QString& path);
+
+// Reads a small file whole, such as a key or a signature. Throws
+// std::runtime_error naming it by `description` when it is missing, larger
+// than `maxSize` or unreadable.
+QByteArray readSmallFile(const QString& path, qint64 maxSize, const QString& description);
 
 // The detached signature published next to a checksum file, under its name
 // plus .gpg, .sig, .asc or .sign (SHA256SUMS.gpg, SHA256SUMS.sign, ...).

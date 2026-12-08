@@ -174,12 +174,71 @@ class MontgomeryContext {
         return multiply(result, one);
     }
 
+    // a * R mod n, for a below n: into Montgomery form.
+    Limbs toMontgomery(const Limbs& a) const { return multiply(a, rSquared_); }
+
+    // a / R mod n: out of Montgomery form.
+    Limbs fromMontgomery(const Limbs& a) const
+    {
+        Limbs one(k_, 0);
+        one[0] = 1;
+        return multiply(a, one);
+    }
+
+    const Limbs& modulus() const { return n_; }
+
   private:
     Limbs n_;
     size_t k_;
     std::uint32_t n0Inverse_ = 0;
     Limbs rSquared_;
 };
+
+// a + b mod m and a - b mod m, for a and b below m; all the same size.
+Limbs addModulo(const Limbs& a, const Limbs& b, const Limbs& m)
+{
+    Limbs sum(a.size(), 0);
+    std::uint64_t carry = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const std::uint64_t value = static_cast<std::uint64_t>(a[i]) + b[i] + carry;
+        sum[i] = static_cast<std::uint32_t>(value);
+        carry = value >> 32;
+    }
+    if (carry != 0 || compareLimbs(sum, m) >= 0) {
+        subtractInPlace(sum, m);
+    }
+    return sum;
+}
+
+Limbs subtractModulo(const Limbs& a, const Limbs& b, const Limbs& m)
+{
+    Limbs difference = a;
+    subtractInPlace(difference, b);
+    if (compareLimbs(a, b) < 0) {
+        // Wrapped below zero: adding m brings it back, and the carry out of
+        // the top limb cancels the wrap.
+        std::uint64_t carry = 0;
+        for (size_t i = 0; i < difference.size(); ++i) {
+            const std::uint64_t value = static_cast<std::uint64_t>(difference[i]) + m[i] + carry;
+            difference[i] = static_cast<std::uint32_t>(value);
+            carry = value >> 32;
+        }
+    }
+    return difference;
+}
+
+bool isZero(const Limbs& value)
+{
+    return std::all_of(value.begin(), value.end(), [](std::uint32_t limb) { return limb == 0; });
+}
+
+// A small value in the eight limbs of a 256-bit number.
+Limbs smallLimbs(std::uint32_t value)
+{
+    Limbs limbs(8, 0);
+    limbs[0] = value;
+    return limbs;
+}
 
 // DER-encoded DigestInfo up to the digest itself (RFC 8017, section 9.2).
 QByteArray digestInfoPrefix(DigestAlgorithm algorithm)
@@ -537,6 +596,154 @@ Bytes32 reduceModuloOrder(const QByteArray& littleEndian)
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// NIST P-256 (FIPS 186-5; SEC 2, secp256r1): y^2 = x^3 - 3x + b over the prime
+// field p, with a base point G of prime order n. Field elements are held in
+// Montgomery form and points in Jacobian coordinates (X : Y : Z), the affine
+// point being (X / Z^2, Y / Z^3); Z = 0 is the point at infinity.
+// ---------------------------------------------------------------------------
+
+struct P256 {
+    MontgomeryContext field;
+    MontgomeryContext order;
+    Limbs b;     // Montgomery form
+    Limbs three; // Montgomery form
+    Limbs gx;    // Montgomery form
+    Limbs gy;    // Montgomery form
+
+    P256()
+        : field(limbsFromBigEndian(
+              QByteArray::fromHex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"), 8)),
+          order(limbsFromBigEndian(
+              QByteArray::fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"), 8))
+    {
+        b = field.toMontgomery(limbsFromBigEndian(
+            QByteArray::fromHex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"), 8));
+        three = field.toMontgomery(smallLimbs(3));
+        gx = field.toMontgomery(limbsFromBigEndian(
+            QByteArray::fromHex("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"), 8));
+        gy = field.toMontgomery(limbsFromBigEndian(
+            QByteArray::fromHex("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"), 8));
+    }
+
+    Limbs mul(const Limbs& a, const Limbs& c) const { return field.multiply(a, c); }
+    Limbs add(const Limbs& a, const Limbs& c) const { return addModulo(a, c, field.modulus()); }
+    Limbs sub(const Limbs& a, const Limbs& c) const { return subtractModulo(a, c, field.modulus()); }
+};
+
+const P256& p256()
+{
+    static const P256 curve;
+    return curve;
+}
+
+struct JacobianPoint {
+    Limbs x;
+    Limbs y;
+    Limbs z;
+
+    bool atInfinity() const { return isZero(z); }
+};
+
+JacobianPoint infinity()
+{
+    return {Limbs(8, 0), Limbs(8, 0), Limbs(8, 0)};
+}
+
+// Doubling for a = -3 ("dbl-2001-b", Bernstein and Lange's Explicit-Formulas
+// Database).
+JacobianPoint p256Double(const JacobianPoint& p, const P256& c)
+{
+    if (p.atInfinity() || isZero(p.y)) {
+        return infinity();
+    }
+    const Limbs delta = c.mul(p.z, p.z);
+    const Limbs gamma = c.mul(p.y, p.y);
+    const Limbs beta = c.mul(p.x, gamma);
+    const Limbs alpha = c.mul(c.three, c.mul(c.sub(p.x, delta), c.add(p.x, delta)));
+    const Limbs fourBeta = c.add(c.add(beta, beta), c.add(beta, beta));
+    const Limbs eightBeta = c.add(fourBeta, fourBeta);
+
+    JacobianPoint r;
+    r.x = c.sub(c.mul(alpha, alpha), eightBeta);
+    const Limbs yPlusZ = c.add(p.y, p.z);
+    r.z = c.sub(c.sub(c.mul(yPlusZ, yPlusZ), gamma), delta);
+    const Limbs gammaSquared = c.mul(gamma, gamma);
+    const Limbs twoGammaSquared = c.add(gammaSquared, gammaSquared);
+    const Limbs fourGammaSquared = c.add(twoGammaSquared, twoGammaSquared);
+    r.y = c.sub(c.mul(alpha, c.sub(fourBeta, r.x)), c.add(fourGammaSquared, fourGammaSquared));
+    return r;
+}
+
+// General addition ("add-2007-bl"), with the cases it leaves out: either
+// point at infinity, the same point (doubling), and opposite points.
+JacobianPoint p256Add(const JacobianPoint& p, const JacobianPoint& q, const P256& c)
+{
+    if (p.atInfinity()) {
+        return q;
+    }
+    if (q.atInfinity()) {
+        return p;
+    }
+    const Limbs z1z1 = c.mul(p.z, p.z);
+    const Limbs z2z2 = c.mul(q.z, q.z);
+    const Limbs u1 = c.mul(p.x, z2z2);
+    const Limbs u2 = c.mul(q.x, z1z1);
+    const Limbs s1 = c.mul(p.y, c.mul(q.z, z2z2));
+    const Limbs s2 = c.mul(q.y, c.mul(p.z, z1z1));
+    const Limbs h = c.sub(u2, u1);
+    const Limbs rHalf = c.sub(s2, s1);
+    if (isZero(h)) {
+        return isZero(rHalf) ? p256Double(p, c) : infinity();
+    }
+    const Limbs twoH = c.add(h, h);
+    const Limbs i = c.mul(twoH, twoH);
+    const Limbs j = c.mul(h, i);
+    const Limbs r = c.add(rHalf, rHalf);
+    const Limbs v = c.mul(u1, i);
+
+    JacobianPoint out;
+    out.x = c.sub(c.sub(c.mul(r, r), j), c.add(v, v));
+    const Limbs s1j = c.mul(s1, j);
+    out.y = c.sub(c.mul(r, c.sub(v, out.x)), c.add(s1j, s1j));
+    const Limbs zSum = c.add(p.z, q.z);
+    out.z = c.mul(c.sub(c.sub(c.mul(zSum, zSum), z1z1), z2z2), h);
+    return out;
+}
+
+bool bitAt(const Limbs& value, int bit)
+{
+    return ((value[static_cast<size_t>(bit / 32)] >> (bit % 32)) & 1u) != 0;
+}
+
+// u1 * P + u2 * Q in one pass over the bits (Shamir's trick). Verification
+// handles no secrets, so the running time may depend on the scalars.
+JacobianPoint
+twoScalarMultiply(const Limbs& u1, const JacobianPoint& p, const Limbs& u2, const JacobianPoint& q, const P256& c)
+{
+    const JacobianPoint both = p256Add(p, q, c);
+    JacobianPoint result = infinity();
+    for (int bit = 255; bit >= 0; --bit) {
+        result = p256Double(result, c);
+        const bool first = bitAt(u1, bit);
+        const bool second = bitAt(u2, bit);
+        if (first && second) {
+            result = p256Add(result, both, c);
+        } else if (first) {
+            result = p256Add(result, p, c);
+        } else if (second) {
+            result = p256Add(result, q, c);
+        }
+    }
+    return result;
+}
+
+// a * b mod n for a and b below n, out of Montgomery form: (a b / R) R^2 / R.
+Limbs multiplyModuloOrder(const Limbs& a, const Limbs& b, const P256& c)
+{
+    return c.order.toMontgomery(c.order.multiply(a, b));
+}
+
 } // namespace
 
 int rsaModulusBits(const QByteArray& modulus)
@@ -594,6 +801,77 @@ bool verifyRsaPkcs1(
 
     const MontgomeryContext context(nLimbs);
     return limbsToBigEndian(context.power(sLimbs, e), k) == expected;
+}
+
+bool verifyEcdsaP256(const QByteArray& publicKey, const QByteArray& r, const QByteArray& s, const QByteArray& digest)
+{
+    const P256& curve = p256();
+    const Limbs& p = curve.field.modulus();
+    const Limbs& n = curve.order.modulus();
+
+    // The key: an uncompressed point with both coordinates below p, on the curve.
+    if (publicKey.size() != 65 || publicKey.at(0) != '\x04') {
+        return false;
+    }
+    const Limbs qx = limbsFromBigEndian(publicKey.mid(1, 32), 8);
+    const Limbs qy = limbsFromBigEndian(publicKey.mid(33, 32), 8);
+    if (compareLimbs(qx, p) >= 0 || compareLimbs(qy, p) >= 0) {
+        return false;
+    }
+    const Limbs oneMontgomery = curve.field.toMontgomery(smallLimbs(1));
+    const JacobianPoint key{curve.field.toMontgomery(qx), curve.field.toMontgomery(qy), oneMontgomery};
+    const Limbs xCubed = curve.mul(key.x, curve.mul(key.x, key.x));
+    const Limbs rightSide = curve.add(curve.sub(xCubed, curve.mul(curve.three, key.x)), curve.b);
+    if (curve.mul(key.y, key.y) != rightSide) {
+        return false;
+    }
+
+    // r and s in [1, n - 1].
+    const QByteArray rBytes = stripLeadingZeros(r);
+    const QByteArray sBytes = stripLeadingZeros(s);
+    if (rBytes.isEmpty() || sBytes.isEmpty() || rBytes.size() > 32 || sBytes.size() > 32) {
+        return false;
+    }
+    const Limbs rLimbs = limbsFromBigEndian(rBytes, 8);
+    const Limbs sLimbs = limbsFromBigEndian(sBytes, 8);
+    if (compareLimbs(rLimbs, n) >= 0 || compareLimbs(sLimbs, n) >= 0) {
+        return false;
+    }
+
+    // e: the leftmost 256 bits of the digest, reduced modulo n. Below 2^256 <
+    // 2n, so one subtraction is enough.
+    if (digest.isEmpty()) {
+        return false;
+    }
+    Limbs e = limbsFromBigEndian(digest.left(32), 8);
+    if (compareLimbs(e, n) >= 0) {
+        subtractInPlace(e, n);
+    }
+
+    // w = s^-1 = s^(n - 2) mod n, as n is prime.
+    Limbs nMinusTwo = n;
+    subtractInPlace(nMinusTwo, smallLimbs(2));
+    const Limbs w = curve.order.power(sLimbs, limbsToBigEndian(nMinusTwo, 32));
+    const Limbs u1 = multiplyModuloOrder(e, w, curve);
+    const Limbs u2 = multiplyModuloOrder(rLimbs, w, curve);
+
+    const JacobianPoint base{curve.gx, curve.gy, oneMontgomery};
+    const JacobianPoint sum = twoScalarMultiply(u1, base, u2, key, curve);
+    if (sum.atInfinity()) {
+        return false;
+    }
+
+    // Accept when the affine x of the sum, reduced modulo n, is r.
+    Limbs pMinusTwo = p;
+    subtractInPlace(pMinusTwo, smallLimbs(2));
+    const Limbs zInverse =
+        curve.field.toMontgomery(curve.field.power(curve.field.fromMontgomery(sum.z), limbsToBigEndian(pMinusTwo, 32)));
+    const Limbs zInverseSquared = curve.mul(zInverse, zInverse);
+    Limbs x = curve.field.fromMontgomery(curve.mul(sum.x, zInverseSquared));
+    if (compareLimbs(x, n) >= 0) {
+        subtractInPlace(x, n);
+    }
+    return x == rLimbs;
 }
 
 bool verifyEd25519(const QByteArray& publicKey, const QByteArray& signature, const QByteArray& message)

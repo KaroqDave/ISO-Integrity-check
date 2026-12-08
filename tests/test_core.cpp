@@ -1479,6 +1479,8 @@ void VerifierTests::fileChangedDuringReadIsReported()
 
 // tests/test_signatures.cpp
 int runSignatureTests(int argc, char* argv[]);
+// tests/test_image_signatures.cpp
+int runImageSignatureTests(int argc, char* argv[]);
 
 int main(int argc, char* argv[])
 {
@@ -1492,6 +1494,7 @@ int main(int argc, char* argv[])
     status |= QTest::qExec(&verifierTests, argc, argv);
 
     status |= runSignatureTests(argc, argv);
+    status |= runImageSignatureTests(argc, argv);
 
     return status;
 }

@@ -62,8 +62,12 @@ endif()
 set(ISO_CORE_SOURCES
     src/core/checksum.cpp
     src/core/checksum.h
+    src/core/cosign.cpp
+    src/core/cosign.h
     src/core/discovery.cpp
     src/core/discovery.h
+    src/core/image_signature.cpp
+    src/core/image_signature.h
     src/core/openpgp.cpp
     src/core/openpgp.h
     src/core/public_key_crypto.cpp
@@ -160,6 +164,7 @@ if(ISO_BUILD_TESTS)
     add_executable(iso-core-tests
         ${ISO_CORE_SOURCES}
         tests/test_core.cpp
+        tests/test_image_signatures.cpp
         tests/test_signatures.cpp
     )
     target_include_directories(iso-core-tests PRIVATE src)

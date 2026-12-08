@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QList>
 #include <QString>
@@ -113,6 +114,46 @@ QString keyAlgorithmName(const KeyMaterial& key);
 SignatureVerdict verifyDetached(
     const QByteArray& data,
     const QByteArray& signature,
+    const QList<PublicKey>& keys,
+    const QDateTime& now = QDateTime::currentDateTimeUtc());
+
+// A detached signature over a file too large to hold in memory, such as a disk
+// image signed as name.iso.sig, is checked from digests made while the file is
+// read: each is the file's bytes followed by the signature's trailer.
+struct DigestRequest {
+    QCryptographicHash::Algorithm algorithm;
+    QByteArray trailer;
+
+    bool operator==(const DigestRequest& other) const
+    {
+        return algorithm == other.algorithm && trailer == other.trailer;
+    }
+};
+
+// What to hash for the signatures in `signature`, without duplicates. Empty
+// when there is nothing worth hashing for: the signature is unreadable, or
+// cannot be checked whatever the file holds (previewDetached() says why).
+QList<DigestRequest> digestRequests(const QByteArray& signature);
+
+// What can be said about a detached signature before the file is read.
+struct DetachedPreview {
+    // Set when reading the file cannot change the verdict: the signature is
+    // by a key that is not trusted, or cannot be checked at all.
+    std::optional<SignatureVerdict> settled;
+    // Otherwise, the trusted key that should have made it.
+    std::optional<PublicKey> expectedSigner;
+    // What the signature says made it, as in SignatureVerdict::issuer.
+    QString issuer;
+};
+
+DetachedPreview previewDetached(
+    const QByteArray& signature, const QList<PublicKey>& keys, const QDateTime& now = QDateTime::currentDateTimeUtc());
+
+// verifyDetached() from digests: `digests` holds the digest for each of
+// digestRequests(signature), in that order.
+SignatureVerdict verifyDetachedDigests(
+    const QByteArray& signature,
+    const QList<QByteArray>& digests,
     const QList<PublicKey>& keys,
     const QDateTime& now = QDateTime::currentDateTimeUtc());
 
