@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 class QListWidget;
 class QPushButton;
@@ -16,11 +17,17 @@ namespace iso {
 QString chooseKeyFile(QWidget* parent, const QString& startDirectory);
 
 // Asks, key by key, whether to trust the keys in `keyFilePath`, showing each
-// fingerprint to compare with the one on the publisher's website. `signer` is
-// what the signature on screen names (a formatted fingerprint or key ID), so
-// the question can say whether this is the key that made it. Returns how many
-// keys were added.
-int promptToTrustKeys(QWidget* parent, TrustedKeyStore& store, const QString& keyFilePath, const QString& signer = {});
+// fingerprint to compare with the one on the publisher's website. The file may
+// hold OpenPGP keys or a cosign public key (cosign.pub). `signer` is what the
+// signature on screen names (a formatted fingerprint or key ID), so the
+// question can say whether this is the key that made `signedItem`. Returns how
+// many keys were added.
+int promptToTrustKeys(
+    QWidget* parent,
+    TrustedKeyStore& store,
+    const QString& keyFilePath,
+    const QString& signer = {},
+    const QString& signedItem = QStringLiteral("the checksum file"));
 
 // Whether `key`, or one of its subkeys, is the key `issuer` names.
 bool keyMatchesIssuer(const pgp::PublicKey& key, const QString& issuer);
@@ -41,7 +48,8 @@ class TrustedKeysDialog : public QDialog {
     void removeSelected();
 
     TrustedKeyStore& store_;
-    QList<pgp::PublicKey> keys_;
+    // The fingerprint of the key on each row, of either kind.
+    QStringList fingerprints_;
     QListWidget* list_ = nullptr;
     QPushButton* removeButton_ = nullptr;
     bool changed_ = false;

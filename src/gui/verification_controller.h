@@ -18,7 +18,9 @@ class VerificationController : public QObject {
 
     // Algorithms in alsoCompute are computed from the same read pass and returned
     // in VerificationResult::computedHashes; `algorithm` and any
-    // acceptedAlternatives are verified (see iso::verifyChecksum).
+    // acceptedAlternatives are verified (see iso::verifyChecksum). The
+    // trailingDigests an image's OpenPGP signature needs come back in
+    // VerificationResult::trailingDigests.
     void start(
         const QString& filePath,
         const QString& expectedChecksum,
@@ -27,7 +29,8 @@ class VerificationController : public QObject {
         quint64 jobToken,
         const QStringList& alsoCompute = {},
         iso::IoPolicy ioPolicy = iso::IoPolicy::Buffered,
-        const QStringList& acceptedAlternatives = {});
+        const QStringList& acceptedAlternatives = {},
+        const QList<iso::TrailingDigestRequest>& trailingDigests = {});
 
     void cancel();
 

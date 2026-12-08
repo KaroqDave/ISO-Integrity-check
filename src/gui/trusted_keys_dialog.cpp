@@ -1,5 +1,7 @@
 #include "gui/trusted_keys_dialog.h"
 
+#include "core/cosign.h"
+
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -38,6 +40,58 @@ QString describeKey(const pgp::PublicKey& key)
     return QStringLiteral("%1\n%2").arg(key.displayName(), line);
 }
 
+QString describeKey(const cosign::PublicKey& key)
+{
+    return QStringLiteral("%1\nSHA-256 %2 · ECDSA P-256, for cosign signatures")
+        .arg(key.displayName(), cosign::formatFingerprint(key.fingerprint()));
+}
+
+// A cosign key has no name, and publishers link to the file rather than list a
+// fingerprint, so it is shown in full, over two lines.
+int promptToTrustCosignKey(QWidget* parent, TrustedKeyStore& store, const QByteArray& data)
+{
+    cosign::PublicKey key;
+    try {
+        key = cosign::readPublicKey(data);
+    } catch (const std::exception& error) {
+        showPlainMessage(parent, QMessageBox::Warning, QString::fromUtf8(error.what()));
+        return 0;
+    }
+    if (store.contains(key.fingerprint())) {
+        showPlainMessage(
+            parent, QMessageBox::Information, QStringLiteral("You already trust %1.").arg(key.displayName()));
+        return 0;
+    }
+
+    const QString fingerprint = key.fingerprint();
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(QStringLiteral("Trust this cosign key?"));
+    box.setTextFormat(Qt::RichText);
+    box.setText(QStringLiteral("<b>%1</b>").arg(key.displayName().toHtmlEscaped()));
+    box.setInformativeText(
+        QStringLiteral("<p>SHA-256 fingerprint:<br><code style='font-size:large'>%1<br>%2</code></p>"
+                       "<p>Trust it only if this file is the cosign.pub the publisher links to from its own website "
+                       "or source repository. A key that came with the download proves nothing by itself: whoever "
+                       "could replace the image could replace the key too.</p>")
+            .arg(cosign::formatFingerprint(fingerprint.left(32)), cosign::formatFingerprint(fingerprint.mid(32))));
+    QPushButton* trustButton = box.addButton(QStringLiteral("Trust this key"), QMessageBox::AcceptRole);
+    QPushButton* cancelButton = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(cancelButton);
+    box.exec();
+    if (box.clickedButton() != trustButton) {
+        return 0;
+    }
+
+    try {
+        store.add(key);
+        return 1;
+    } catch (const std::exception& error) {
+        showPlainMessage(parent, QMessageBox::Warning, QString::fromUtf8(error.what()));
+    }
+    return 0;
+}
+
 } // namespace
 
 QString chooseKeyFile(QWidget* parent, const QString& startDirectory)
@@ -46,7 +100,7 @@ QString chooseKeyFile(QWidget* parent, const QString& startDirectory)
         parent,
         QStringLiteral("Choose the publisher's public key"),
         startDirectory,
-        QStringLiteral("OpenPGP public keys (*.asc *.gpg *.key *.pub *.pgp *.txt);;All files (*)"));
+        QStringLiteral("Public keys (*.asc *.gpg *.key *.pub *.pgp *.pem *.txt);;All files (*)"));
 }
 
 bool keyMatchesIssuer(const pgp::PublicKey& key, const QString& issuer)
@@ -71,11 +125,28 @@ bool keyMatchesIssuer(const pgp::PublicKey& key, const QString& issuer)
     return false;
 }
 
-int promptToTrustKeys(QWidget* parent, TrustedKeyStore& store, const QString& keyFilePath, const QString& signer)
+int promptToTrustKeys(
+    QWidget* parent,
+    TrustedKeyStore& store,
+    const QString& keyFilePath,
+    const QString& signer,
+    const QString& signedItem)
 {
     QList<pgp::PublicKey> keys;
     try {
-        keys = readKeyFile(keyFilePath);
+        const QByteArray data = readSmallFile(keyFilePath, MaxKeyFileSize, QStringLiteral("key file"));
+        if (cosign::looksLikePrivateKey(data)) {
+            showPlainMessage(
+                parent,
+                QMessageBox::Warning,
+                QStringLiteral("This file holds a private key. Only the publisher's public key is needed to check a "
+                               "signature, and a private key is best kept to yourself."));
+            return 0;
+        }
+        if (cosign::looksLikePublicKey(data)) {
+            return promptToTrustCosignKey(parent, store, data);
+        }
+        keys = pgp::readPublicKeys(data);
     } catch (const std::exception& error) {
         showPlainMessage(parent, QMessageBox::Warning, QString::fromUtf8(error.what()));
         return 0;
@@ -92,10 +163,9 @@ int promptToTrustKeys(QWidget* parent, TrustedKeyStore& store, const QString& ke
         QString signerNote;
         if (!signer.isEmpty()) {
             signerNote = keyMatchesIssuer(key, signer)
-                             ? QStringLiteral("<p>This is the key that signed the checksum file.</p>")
-                             : QStringLiteral("<p><b>This is not the key that signed the checksum file</b>, which "
-                                              "names %1.</p>")
-                                   .arg(signer.toHtmlEscaped());
+                             ? QStringLiteral("<p>This is the key that signed %1.</p>").arg(signedItem.toHtmlEscaped())
+                             : QStringLiteral("<p><b>This is not the key that signed %1</b>, which names %2.</p>")
+                                   .arg(signedItem.toHtmlEscaped(), signer.toHtmlEscaped());
         }
 
         QMessageBox box(parent);
@@ -134,8 +204,9 @@ TrustedKeysDialog::TrustedKeysDialog(TrustedKeyStore& store, QWidget* parent) : 
 
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(QStringLiteral(
-        "Checksum files signed by these keys are shown as genuine. Add a publisher's key only after checking its "
-        "fingerprint against the one on the publisher's own website."));
+        "Checksum files and images signed by these keys are shown as genuine. Add a publisher's key only after "
+        "checking it against the one on the publisher's own website: its fingerprint for an OpenPGP key, or the "
+        "cosign.pub file it links to for a cosign key."));
     intro->setWordWrap(true);
     layout->addWidget(intro);
 
@@ -164,12 +235,17 @@ TrustedKeysDialog::TrustedKeysDialog(TrustedKeyStore& store, QWidget* parent) : 
 
 void TrustedKeysDialog::reload()
 {
-    keys_ = store_.keys();
+    fingerprints_.clear();
     list_->clear();
-    for (const pgp::PublicKey& key : keys_) {
+    for (const pgp::PublicKey& key : store_.keys()) {
+        fingerprints_.append(key.fingerprint());
         list_->addItem(describeKey(key));
     }
-    if (keys_.isEmpty()) {
+    for (const cosign::PublicKey& key : store_.cosignKeys()) {
+        fingerprints_.append(key.fingerprint());
+        list_->addItem(describeKey(key));
+    }
+    if (fingerprints_.isEmpty()) {
         auto* placeholder = new QListWidgetItem(QStringLiteral("No keys yet."));
         placeholder->setFlags(Qt::NoItemFlags);
         list_->addItem(placeholder);
@@ -192,10 +268,10 @@ void TrustedKeysDialog::addKey()
 void TrustedKeysDialog::removeSelected()
 {
     const int row = list_->currentRow();
-    if (row < 0 || row >= keys_.size()) {
+    if (row < 0 || row >= fingerprints_.size()) {
         return;
     }
-    if (store_.remove(keys_.at(row).fingerprint())) {
+    if (store_.remove(fingerprints_.at(row))) {
         changed_ = true;
     }
     reload();

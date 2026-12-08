@@ -2,8 +2,9 @@
 // touches, for the behaviour that lives in the window rather than in the core:
 // what pasting does, when Verify answers from digests already computed, and how
 // a checksum listing is matched to the selected ISO, and what is said about
-// the signature of a checksum file found next to it.
+// the signature of a checksum file found next to it, and of the ISO itself.
 
+#include "core/cosign.h"
 #include "core/signatures.h"
 #include "gui/app_settings.h"
 #include "gui/main_window.h"
@@ -54,6 +55,31 @@ void trustFixtureKey(const QString& name)
 {
     iso::TrustedKeyStore().add(iso::readKeyFile(fixture(name)).first());
 }
+
+// tests/data/image-signatures: signatures over example.iso itself, holding
+// ExampleIso, by OpenPGP and cosign fixture keys.
+QString imageFixture(const QString& name)
+{
+    return QStringLiteral(ISO_TEST_DATA_DIR "/image-signatures/") + name;
+}
+
+QByteArray readImageFixture(const QString& name)
+{
+    QFile file(imageFixture(name));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+void trustImageKey(const QString& name)
+{
+    if (name.endsWith(QStringLiteral(".pub"))) {
+        iso::TrustedKeyStore().add(iso::readCosignKeyFile(imageFixture(name)));
+    } else {
+        iso::TrustedKeyStore().add(iso::readKeyFile(imageFixture(name)).first());
+    }
+}
+
+const QString ImageRsaFingerprint = QStringLiteral("1DD641ACFB3CB8DF843371D1E617C5C7C7F68442");
+const QString CosignFingerprint = QStringLiteral("E309FAAA48BA9F7EA937A9233ADDE95A1E2036CF39B43751918935426C4A6E68");
 
 QString hexDigest(const QByteArray& data, QCryptographicHash::Algorithm algorithm)
 {
@@ -107,6 +133,12 @@ class MainWindowTests : public QObject {
     void findingChecksumFilesCanBeSwitchedOff();
     void openedKeyIsTrustedAfterConfirmation();
     void openedSignatureImportsTheFileItSigns();
+    void isoSignatureNextToItIsChecked();
+    void isoSignatureIsCheckedWithItsChecksum();
+    void changedIsoFailsItsSignature();
+    void cosignKeyAddedAfterVerifyAnswersFromTheCache();
+    void cosignSignatureByAnotherKeyIsNotConfirmed();
+    void droppedIsoSignatureIsUsedForARenamedDownload();
 
   private:
     void openWindow();
@@ -129,6 +161,8 @@ class MainWindowTests : public QObject {
     QComboBox* hashType_ = nullptr;
     QLabel* signature_ = nullptr;
     QPushButton* addKey_ = nullptr;
+    QLabel* imageSignature_ = nullptr;
+    QPushButton* addImageKey_ = nullptr;
     QPointer<QTimer> answerTimer_;
 };
 
@@ -164,7 +198,10 @@ void MainWindowTests::openWindow()
     hashType_ = widgetNamed<QComboBox>(window_.get(), QStringLiteral("Hash type"));
     signature_ = widgetNamed<QLabel>(window_.get(), QStringLiteral("Checksum file signature"));
     addKey_ = widgetNamed<QPushButton>(window_.get(), QStringLiteral("Add publisher key"));
+    imageSignature_ = widgetNamed<QLabel>(window_.get(), QStringLiteral("Image signature"));
+    addImageKey_ = widgetNamed<QPushButton>(window_.get(), QStringLiteral("Add image signing key"));
     QVERIFY(expected_ && computed_ && status_ && detail_ && verify_ && hashType_ && signature_ && addKey_);
+    QVERIFY(imageSignature_ && addImageKey_);
 }
 
 void MainWindowTests::cleanup()
@@ -553,6 +590,153 @@ void MainWindowTests::openedSignatureImportsTheFileItSigns()
     // No ISO yet, so the listing's first entry stands in.
     QCOMPARE(expected_->text(), ExampleSha256);
     QVERIFY2(signature_->text().contains(QStringLiteral("a key you trust")), qPrintable(signature_->text()));
+}
+
+void MainWindowTests::isoSignatureNextToItIsChecked()
+{
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    QVERIFY(
+        !writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.sig"))).isEmpty());
+
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY2(statusText().contains(QStringLiteral("signature found next to it")), qPrintable(statusText()));
+    QVERIFY(imageSignature_->isVisible());
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("a key you have not added")),
+        qPrintable(imageSignature_->text()));
+    QString shownText = imageSignature_->text();
+    shownText.replace(QChar(0x00A0), QLatin1Char(' '));
+    QVERIFY2(shownText.contains(iso::pgp::formatFingerprint(ImageRsaFingerprint)), qPrintable(shownText));
+    QVERIFY(addImageKey_->isVisible());
+    QVERIFY(!signature_->isVisible());
+
+    // Before Verify, it says which key it will be checked against.
+    trustImageKey(QStringLiteral("image-rsa.asc"));
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("Calculate / Verify will check")),
+        qPrintable(imageSignature_->text()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("Test Image Signer")), qPrintable(imageSignature_->text()));
+    QVERIFY(!addImageKey_->isVisible());
+
+    // With no checksum to compare, a good signature settles it.
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("good signature")), qPrintable(detail_->text()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("good signature of this ISO from Test Image Signer")),
+        qPrintable(imageSignature_->text()));
+    QCOMPARE(computed_->text(), ExampleSha256);
+
+    // A second Verify answers from the digests already made, signature included.
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("without re-reading")), qPrintable(detail_->text()));
+}
+
+void MainWindowTests::isoSignatureIsCheckedWithItsChecksum()
+{
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    QVERIFY(
+        !writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.sig"))).isEmpty());
+    trustImageKey(QStringLiteral("image-rsa.asc"));
+
+    window_->handleLaunchArgs({isoPath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY(imageSignature_->isVisible());
+
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("Match:")), qPrintable(statusText()));
+    QVERIFY2(
+        detail_->text().contains(QStringLiteral("example.iso.sig is a good signature of it too")),
+        qPrintable(detail_->text()));
+}
+
+void MainWindowTests::changedIsoFailsItsSignature()
+{
+    const QString isoPath =
+        writeFile(QStringLiteral("example.iso"), QByteArrayLiteral("ISO Integrity Check test image!"));
+    QVERIFY(
+        !writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.sig"))).isEmpty());
+    trustImageKey(QStringLiteral("image-rsa.asc"));
+
+    window_->handleLaunchArgs({isoPath});
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("signature is not valid")), qPrintable(statusText()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("not a valid signature of this ISO")),
+        qPrintable(imageSignature_->text()));
+}
+
+void MainWindowTests::cosignKeyAddedAfterVerifyAnswersFromTheCache()
+{
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    QVERIFY(!writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.cosign.sig")))
+                 .isEmpty());
+
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY2(imageSignature_->text().contains(QStringLiteral("cosign")), qPrintable(imageSignature_->text()));
+    QVERIFY(addImageKey_->isVisible());
+
+    // Unconfirmed, but the digest its check needs is made all the same.
+    clickVerifyAndWait();
+    QVERIFY2(!statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("does not confirm who published")), qPrintable(detail_->text()));
+
+    QString prompt;
+    answerNextMessageBox(QStringLiteral("Trust this key"), &prompt);
+    window_->handleLaunchArgs(
+        {writeFile(QStringLiteral("cosign.pub"), readImageFixture(QStringLiteral("cosign.pub")))});
+    QVERIFY2(prompt.contains(QStringLiteral("cosign key E309 FAAA")), qPrintable(prompt));
+    QVERIFY2(prompt.contains(iso::cosign::formatFingerprint(CosignFingerprint.mid(32))), qPrintable(prompt));
+    QVERIFY(iso::TrustedKeyStore().contains(CosignFingerprint));
+
+    // The result on screen is given again without reading the ISO.
+    QVERIFY2(statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("without re-reading")), qPrintable(detail_->text()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("good signature of this ISO from cosign key E309")),
+        qPrintable(imageSignature_->text()));
+    QVERIFY(!addImageKey_->isVisible());
+}
+
+void MainWindowTests::cosignSignatureByAnotherKeyIsNotConfirmed()
+{
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    QVERIFY(!writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.cosign.sig")))
+                 .isEmpty());
+    trustImageKey(QStringLiteral("other-cosign.pub"));
+
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY2(imageSignature_->text().contains(QStringLiteral("cosign key EC4E")), qPrintable(imageSignature_->text()));
+
+    clickVerifyAndWait();
+    QVERIFY2(!statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("does not match any cosign key you trust")),
+        qPrintable(imageSignature_->text()));
+    QVERIFY(addImageKey_->isVisible());
+}
+
+void MainWindowTests::droppedIsoSignatureIsUsedForARenamedDownload()
+{
+    const QString isoPath = writeFile(QStringLiteral("download.iso"), ExampleIso);
+    const QString signaturePath =
+        writeFile(QStringLiteral("example.iso.sig"), readImageFixture(QStringLiteral("example.iso.sig")));
+    trustImageKey(QStringLiteral("image-rsa.asc"));
+
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY(!imageSignature_->isVisible());
+
+    // It names another file, which is not there: it is taken for the ISO chosen.
+    window_->handleLaunchArgs({signaturePath});
+    QVERIFY(imageSignature_->isVisible());
+    QVERIFY2(statusText().contains(QStringLiteral("ISO signature added")), qPrintable(statusText()));
+
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
 }
 
 int main(int argc, char* argv[])

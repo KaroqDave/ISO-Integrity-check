@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/checksum.h"
+#include "core/image_signature.h"
 #include "core/signatures.h"
 #include "core/verifier.h"
 #include "gui/app_settings.h"
@@ -88,6 +89,21 @@ class MainWindow : public QMainWindow {
     QString signatureResultNote(const iso::VerificationResult& result) const;
     void addPublisherKey();
     void showTrustedKeys();
+    // Checks both signatures again, and the result on screen, after the
+    // trusted keys changed.
+    void refreshAfterKeysChanged();
+    // The signature over the ISO itself: found next to it, or given by the user.
+    void findImageSignatureFor(const QString& isoPath);
+    void useImageSignatureFile(const QString& signaturePath, const QString& signedPath);
+    void clearImageSignature();
+    // Whether the digests the image's signature is checked from are cached for
+    // the file as it is now, and the OpenPGP ones in `trailing` if so.
+    bool imageSignatureDigestsCached(QList<QByteArray>* trailing = nullptr) const;
+    // What can be said of the image's signature now: settled before reading,
+    // or from the digests cached for the file. nullopt while a run is needed.
+    std::optional<iso::pgp::SignatureVerdict> imageSignatureVerdict() const;
+    void updateImageSignatureLabel();
+    void addImageSignatureKey();
     bool isOpenPgpPath(const QString& path) const;
     void handleOpenPgpFile(const QString& path);
     void setIsoFile(const QString& path);
@@ -130,7 +146,11 @@ class MainWindow : public QMainWindow {
     QString currentFileIdentity() const;
     QString cachedHashForSelection() const;
     void refreshComputedFromCache();
-    void cacheComputedHashes(const QHash<QString, QString>& hashes, const QString& identity);
+    void cacheComputedHashes(
+        const QHash<QString, QString>& hashes,
+        const QString& identity,
+        const QList<iso::TrailingDigestRequest>& trailingRequests = {},
+        const QList<QByteArray>& trailingDigests = {});
     void clearHashCache();
     quint64 nextJobToken();
     bool isImagePath(const QString& path) const;
@@ -155,6 +175,8 @@ class MainWindow : public QMainWindow {
     QLabel* expectedHintLabel = nullptr;
     QLabel* signatureLabel = nullptr;
     QPushButton* signatureKeyButton = nullptr;
+    QLabel* imageSignatureLabel = nullptr;
+    QPushButton* imageSignatureKeyButton = nullptr;
     QTextEdit* mismatchDetailView = nullptr;
     QGroupBox* fileSection = nullptr;
     QGroupBox* inputSection = nullptr;
@@ -164,6 +186,9 @@ class MainWindow : public QMainWindow {
     // guarded by a path+size+mtime identity so an edited file invalidates it.
     QString cachedFileIdentity;
     QHash<QString, QString> cachedHashes;
+    // Digests of the file followed by an OpenPGP signature's trailer, for the
+    // image's signature, under the same identity.
+    QHash<QByteArray, QByteArray> cachedTrailingDigests;
 
     // The checksum last imported or extracted from pasted text, and the listing
     // it came from. It stands for the expected field only while the field still
@@ -186,6 +211,8 @@ class MainWindow : public QMainWindow {
     // looking for one next to it.
     QString importedSignaturePath;
     std::optional<iso::ListingSignature> listingSignature;
+    // The signature over the ISO itself (name.iso.sig), when there is one.
+    std::optional<iso::ImageSignature> imageSignature;
     iso::TrustedKeyStore trustedKeys;
 
     VerificationController verificationController;
@@ -202,6 +229,8 @@ class MainWindow : public QMainWindow {
     // The file's identity when the running job started, so its digests are only
     // cached if the file is still the one that was read.
     QString activeFileIdentity;
+    // What the running job digests for the image's signature.
+    QList<iso::TrailingDigestRequest> activeTrailingRequests;
     // The algorithm the running or last-finished job used. Under an Auto
     // selection this is the resolved name, not the combo's "AUTO" sentinel.
     QString activeAlgorithm;

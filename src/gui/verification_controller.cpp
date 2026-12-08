@@ -26,7 +26,8 @@ void VerificationController::start(
     quint64 jobToken,
     const QStringList& alsoCompute,
     iso::IoPolicy ioPolicy,
-    const QStringList& acceptedAlternatives)
+    const QStringList& acceptedAlternatives,
+    const QList<iso::TrailingDigestRequest>& trailingDigests)
 {
     if (running_) {
         return;
@@ -43,6 +44,7 @@ void VerificationController::start(
                                     alsoCompute,
                                     ioPolicy,
                                     acceptedAlternatives,
+                                    trailingDigests,
                                     jobToken,
                                     fileSize,
                                     cancelToken = activeCancelToken_]() {
@@ -84,7 +86,8 @@ void VerificationController::start(
                 cancelToken,
                 alsoCompute,
                 ioPolicy,
-                acceptedAlternatives);
+                acceptedAlternatives,
+                trailingDigests);
         } catch (const std::exception& error) {
             result = {iso::VerificationStatus::Error, QString::fromUtf8(error.what()), {}, std::nullopt};
         }

@@ -1,5 +1,7 @@
 #include "core/checksum.h"
+#include "core/cosign.h"
 #include "core/discovery.h"
+#include "core/image_signature.h"
 #include "core/signatures.h"
 #include "core/verifier.h"
 
@@ -8,6 +10,7 @@
 #include <QFileInfo>
 #include <QTextStream>
 
+#include <algorithm>
 #include <optional>
 
 #ifndef ISO_APP_VERSION
@@ -21,6 +24,8 @@ struct CliOptions {
     QString expectedChecksum;
     QString checksumFilePath;
     QString signaturePath;
+    QString imageSignaturePath;
+    bool skipImageSignature = false;
     QStringList keyFiles;
     bool requireSignature = false;
     bool findChecksum = false;
@@ -56,7 +61,8 @@ QString lineReference(const iso::ParsedChecksum& entry)
 // Prints what checking the checksum file's signature said. Returns the exit
 // code to stop with before reading the ISO, or 0 to go on: a bad signature
 // means the checksums themselves cannot be trusted, so hashing a multi-gigabyte
-// file against them would only waste time.
+// file against them would only waste time. `required` is false when a
+// signature of the ISO itself may still meet --require-signature.
 int reportSignature(const iso::ListingSignature& signature, const QString& checksumName, bool required)
 {
     QTextStream out(stdout);
@@ -97,8 +103,65 @@ int reportSignature(const iso::ListingSignature& signature, const QString& check
         break;
     }
     if (required) {
-        err << "A good signature from a trusted key was required.\n";
+        err << "A good signature from a trusted key was required, on the checksum file or on the ISO.\n";
         return 1;
+    }
+    return 0;
+}
+
+// The trusted keys, and those given with --key for this run, of either kind.
+iso::TrustedKeys loadKeys(const QStringList& keyFiles)
+{
+    iso::TrustedKeys keys = iso::TrustedKeys::from(iso::TrustedKeyStore());
+    for (const QString& keyFile : keyFiles) {
+        const QByteArray data = iso::readSmallFile(keyFile, iso::MaxKeyFileSize, QStringLiteral("key file"));
+        if (iso::cosign::looksLikePublicKey(data)) {
+            keys.cosign.append(iso::cosign::readPublicKey(data));
+        } else {
+            keys.openPgp += iso::pgp::readPublicKeys(data);
+        }
+    }
+    return keys;
+}
+
+// Prints what checking the ISO's own signature said. Returns 1 when it is bad.
+int reportImageSignature(
+    const iso::pgp::SignatureVerdict& verdict, const iso::ImageSignature& signature, const iso::TrustedKeys& keys)
+{
+    QTextStream out(stdout);
+    QTextStream err(stderr);
+    const QString source = QFileInfo(signature.path).fileName();
+    switch (verdict.status) {
+    case iso::pgp::SignatureStatus::Valid:
+        out << "ISO signature (" << source << "): " << verdict.message << '\n';
+        if (verdict.signer) {
+            out << "Signing key: " << iso::pgp::formatFingerprint(verdict.signer->fingerprint()) << '\n';
+        } else {
+            for (const iso::cosign::PublicKey& key : keys.cosign) {
+                if (key.displayName() == verdict.issuer) {
+                    out << "Signing key: " << iso::cosign::formatFingerprint(key.fingerprint())
+                        << " (SHA-256 of the cosign key)\n";
+                    break;
+                }
+            }
+        }
+        return 0;
+    case iso::pgp::SignatureStatus::Invalid:
+        out << "ISO signature (" << source << "): BAD: " << verdict.message << '\n' << Qt::flush;
+        err << "The ISO's signature is not valid, so it is not the file that was signed.\n";
+        return 1;
+    case iso::pgp::SignatureStatus::UnknownKey:
+        out << "ISO signature (" << source << "): not confirmed: " << verdict.message << '\n' << Qt::flush;
+        if (signature.format == iso::ImageSignatureFormat::Cosign) {
+            err << "If the publisher offers a cosign.pub key, pass it with --key.\n";
+        } else if (!verdict.issuer.isEmpty()) {
+            err << "If the publisher's website lists that fingerprint, pass their public key with --key.\n";
+        }
+        return 0;
+    case iso::pgp::SignatureStatus::Unsupported:
+    case iso::pgp::SignatureStatus::Malformed:
+        out << "ISO signature (" << source << "): not checked: " << verdict.message << '\n';
+        return 0;
     }
     return 0;
 }
@@ -156,14 +219,23 @@ CliOptions parseOptions(QCoreApplication& app)
         QStringLiteral("OpenPGP signature of the checksum file. By default one is looked for next to it "
                        "(.gpg, .sig, .asc, .sign), and a clearsigned checksum file carries its own."),
         QStringLiteral("path"));
+    QCommandLineOption imageSignatureOption(
+        QStringLiteral("image-signature"),
+        QStringLiteral("Signature of the ISO itself, OpenPGP or cosign, checked in the same read as its checksum. "
+                       "By default <name>.iso.sig (or .asc, .gpg, .sign) next to the ISO is checked when there is "
+                       "one."),
+        QStringLiteral("path"));
+    QCommandLineOption noImageSignatureOption(
+        QStringLiteral("no-image-signature"), QStringLiteral("Do not check a signature of the ISO found next to it."));
     QCommandLineOption keyOption(
         QStringList{QStringLiteral("k"), QStringLiteral("key")},
-        QStringLiteral("Publisher's OpenPGP public key to trust for this run, in addition to the keys trusted in "
-                       "the app. Check its fingerprint against the publisher's website first. Repeatable."),
+        QStringLiteral("Publisher's public key to trust for this run, in addition to the keys trusted in the app: "
+                       "an OpenPGP key, or a cosign.pub. Check it against the publisher's website first. "
+                       "Repeatable."),
         QStringLiteral("path"));
     QCommandLineOption requireSignatureOption(
         QStringLiteral("require-signature"),
-        QStringLiteral("Fail unless the checksum file carries a good signature from a trusted key."));
+        QStringLiteral("Fail unless the checksum file or the ISO carries a good signature from a trusted key."));
     QCommandLineOption unbufferedOption(
         QStringLiteral("unbuffered"),
         QStringLiteral("Read past the operating system's file cache instead of through it. Leaves the cache "
@@ -177,6 +249,8 @@ CliOptions parseOptions(QCoreApplication& app)
     parser.addOption(allOption);
     parser.addOption(findOption);
     parser.addOption(signatureOption);
+    parser.addOption(imageSignatureOption);
+    parser.addOption(noImageSignatureOption);
     parser.addOption(keyOption);
     parser.addOption(requireSignatureOption);
     parser.addOption(unbufferedOption);
@@ -190,6 +264,8 @@ CliOptions parseOptions(QCoreApplication& app)
         parser.isSet(allOption) ? iso::supportedHashNames() : parseAlgorithmList(parser.value(algorithmOption));
     options.algorithmExplicit = parser.isSet(allOption) || parser.isSet(algorithmOption);
     options.signaturePath = parser.value(signatureOption);
+    options.imageSignaturePath = parser.value(imageSignatureOption);
+    options.skipImageSignature = parser.isSet(noImageSignatureOption);
     options.keyFiles = parser.values(keyOption);
     options.requireSignature = parser.isSet(requireSignatureOption);
     options.findChecksum = parser.isSet(findOption);
@@ -239,25 +315,58 @@ int main(int argc, char* argv[])
         checksumFilePath = found->listing.path;
         err << "Using " << QFileInfo(checksumFilePath).fileName() << ", found next to the ISO.\n" << Qt::flush;
     }
-    if (checksumFilePath.isEmpty() && (options.requireSignature || !options.signaturePath.isEmpty())) {
-        err << "Checking a signature needs a checksum file: give one with --checksum-file, or use "
-               "--find-checksum.\n";
+    // Arch Linux, CachyOS and Bazzite sign the ISO itself (name.iso.sig).
+    // Checked against the checksum file, that would read as a forged one.
+    QString signaturePath = options.signaturePath;
+    QString imageSignaturePath = options.imageSignaturePath;
+    if (!signaturePath.isEmpty() && imageSignaturePath.isEmpty() &&
+        iso::isImageFileName(QFileInfo(signaturePath).completeBaseName())) {
+        err << QFileInfo(signaturePath).fileName() << " is a signature of the ISO itself, so it is checked as one.\n"
+            << Qt::flush;
+        imageSignaturePath = signaturePath;
+        signaturePath.clear();
+    }
+    if (!signaturePath.isEmpty() && !QFileInfo(signaturePath).isFile()) {
+        err << "The signature file does not exist: " << signaturePath << '\n';
         return 2;
     }
-    if (!options.signaturePath.isEmpty() && !QFileInfo(options.signaturePath).isFile()) {
-        err << "The signature file does not exist: " << options.signaturePath << '\n';
+    if (!imageSignaturePath.isEmpty() && !QFileInfo(imageSignaturePath).isFile()) {
+        err << "The ISO's signature file does not exist: " << imageSignaturePath << '\n';
         return 2;
     }
-    // Arch Linux and Tails sign the ISO itself (name.iso.sig). Checked against
-    // the checksum file, that would read as a forged one.
-    if (!options.signaturePath.isEmpty() &&
-        QFileInfo(options.signaturePath).completeBaseName().endsWith(QStringLiteral(".iso"), Qt::CaseInsensitive)) {
-        err << QFileInfo(options.signaturePath).fileName()
-            << " is a signature for the ISO itself. --signature takes the signature of the checksum file; check "
-               "this one with: gpg --verify \""
-            << options.signaturePath << "\"\n";
+    if (imageSignaturePath.isEmpty() && !options.skipImageSignature) {
+        imageSignaturePath = iso::findImageSignatureFile(options.filePath);
+    }
+    std::optional<iso::ImageSignature> imageSignature;
+    if (!imageSignaturePath.isEmpty()) {
+        imageSignature = iso::readImageSignature(imageSignaturePath);
+    }
+
+    if (checksumFilePath.isEmpty() && !signaturePath.isEmpty()) {
+        err << "Checking the checksum file's signature needs a checksum file: give one with --checksum-file, or "
+               "use --find-checksum.\n";
         return 2;
     }
+    if (checksumFilePath.isEmpty() && options.requireSignature && !imageSignature) {
+        err << "A signature was required, but there is none to check: give a signed checksum file with "
+               "--checksum-file or --find-checksum, or the ISO's signature with --image-signature.\n";
+        return 2;
+    }
+
+    iso::TrustedKeys keys;
+    try {
+        keys = loadKeys(options.keyFiles);
+    } catch (const std::exception& error) {
+        err << error.what() << '\n';
+        return 2;
+    }
+    // Known before reading: whether the ISO's signature can be checked at all.
+    std::optional<iso::ImageSignaturePreview> imagePreview;
+    if (imageSignature) {
+        imagePreview = iso::previewImageSignature(*imageSignature, keys);
+    }
+    const bool imageSignatureCheckable = imagePreview && !imagePreview->settled;
+    bool listingSigned = false;
 
     QString algorithm = algorithms.first();
     QString expectedChecksum = options.expectedChecksum;
@@ -269,14 +378,10 @@ int main(int argc, char* argv[])
 
     if (!checksumFilePath.isEmpty()) {
         iso::ChecksumListing checksumListing;
-        QList<iso::pgp::PublicKey> keys = iso::TrustedKeyStore().keys();
         try {
             checksumListing = iso::readChecksumListing(checksumFilePath);
             listing = checksumListing.entries;
             parsed = iso::selectChecksumEntry(listing, options.filePath, checksumListing.unsupported);
-            for (const QString& keyFile : options.keyFiles) {
-                keys += iso::readKeyFile(keyFile);
-            }
         } catch (const std::exception& error) {
             err << error.what() << '\n';
             return 2;
@@ -293,10 +398,13 @@ int main(int argc, char* argv[])
 
         // The signature covers the very bytes the checksums were read from.
         const iso::ListingSignature signature =
-            iso::checkListingSignature(checksumFilePath, checksumListing.data, keys, options.signaturePath);
-        if (const int stop = reportSignature(signature, checksumName, options.requireSignature); stop != 0) {
+            iso::checkListingSignature(checksumFilePath, checksumListing.data, keys.openPgp, signaturePath);
+        if (const int stop =
+                reportSignature(signature, checksumName, options.requireSignature && !imageSignatureCheckable);
+            stop != 0) {
             return stop;
         }
+        listingSigned = signature.found && signature.verdict.status == iso::pgp::SignatureStatus::Valid;
     } else if (!expectedChecksum.isEmpty()) {
         // A whole `sha256sum` line, "SHA256: <hash>" or a grouped checksum is
         // accepted as readily as a bare one. Anything else is passed through
@@ -347,8 +455,27 @@ int main(int argc, char* argv[])
 
     QStringList alsoCompute = algorithms;
     alsoCompute.removeAll(algorithm);
+    // What the ISO's signature is checked from, made in the same read. Not
+    // shown: only what was asked for is printed.
+    QList<iso::TrailingDigestRequest> trailingDigests;
+    if (imageSignatureCheckable) {
+        for (const QString& hash : imageSignature->hashesNeeded()) {
+            if (hash != algorithm && !alsoCompute.contains(hash)) {
+                alsoCompute.append(hash);
+            }
+        }
+        trailingDigests = imageSignature->trailingDigestsNeeded();
+    }
     auto result = iso::verifyChecksum(
-        options.filePath, expectedChecksum, algorithm, {}, {}, alsoCompute, options.ioPolicy, alternatives);
+        options.filePath,
+        expectedChecksum,
+        algorithm,
+        {},
+        {},
+        alsoCompute,
+        options.ioPolicy,
+        alternatives,
+        trailingDigests);
 
     // The listing had no entry under this file's name, or its entry did not
     // match. Either way the contents may still be a published file: one saved
@@ -407,5 +534,23 @@ int main(int argc, char* argv[])
         break;
     }
 
-    return exitCodeForStatus(result.status);
+    int exitCode = exitCodeForStatus(result.status);
+    if (exitCode == 2) {
+        return exitCode;
+    }
+    bool imageSigned = false;
+    if (imageSignature) {
+        out << Qt::flush;
+        const iso::pgp::SignatureVerdict verdict =
+            imagePreview->settled
+                ? *imagePreview->settled
+                : iso::checkImageSignature(*imageSignature, result.computedHashes, result.trailingDigests, keys);
+        exitCode = std::max(exitCode, reportImageSignature(verdict, *imageSignature, keys));
+        imageSigned = verdict.status == iso::pgp::SignatureStatus::Valid;
+    }
+    if (options.requireSignature && !listingSigned && !imageSigned) {
+        err << "A good signature from a trusted key was required, on the checksum file or on the ISO.\n";
+        exitCode = std::max(exitCode, 1);
+    }
+    return exitCode;
 }
