@@ -9,20 +9,26 @@ A cross-platform desktop app for checking ISO file integrity with trusted checks
 
 Pick your ISO, paste the checksum from the vendor's download page, and the app tells you whether the download arrived intact — with a per-character diff when it did not. The hash type defaults to **Auto**, so you do not even need to know which algorithm the vendor used.
 
+If you downloaded the checksum file too, there is nothing to paste: the app finds it next to the ISO. When that file is signed, as Ubuntu's, Debian's and Fedora's are, it checks the signature against the publisher's key. A match then shows the ISO is exactly what the publisher released, not just what the checksum file says.
+
 Built with C++ and Qt 6, with a matching headless CLI for scripting.
 
 ![ISO Integrity Check](docs/screenshot.png)
 
 ## What's New in 1.5.0
 
-- **BLAKE2b and SHA3 checksums are no longer mistaken for SHA512 and SHA256.** They have the same lengths, so 1.4.0 checked Arch Linux's `b2sums.txt` as SHA512 and reported a mismatch for a perfectly good download. Labels, section headers and the checksum file's name are now read, and a checksum of a type the app cannot compute is reported by name, with a pointer to the SHA256 or SHA512 one instead.
+- **Signed checksum files are checked.** Ubuntu's `SHA256SUMS.gpg`, Debian's `SHA256SUMS.sign` and Fedora's clearsigned `CHECKSUM` are checked against the publisher's key, so a match shows the ISO is what the publisher released, not just what the checksum file beside it says. OpenPGP signatures with RSA and Ed25519 keys are checked by the app's own code; GnuPG is not needed. See [Signed Checksum Files](#signed-checksum-files).
+- **The checksum file is found for you.** Choose an ISO, and the `SHA256SUMS`, `CHECKSUM` or `<name>.iso.sha256` downloaded next to it fills in its checksum. See [Checksum files found next to the ISO](#checksum-files-found-next-to-the-iso).
+- **BLAKE2b is supported, and SHA3 is no longer mistaken for SHA256.** BLAKE2b shares its length with SHA512, and SHA3-256 with SHA256, so 1.4.0 checked Arch Linux's `b2sums.txt` as SHA512 and reported a mismatch for a perfectly good download. BLAKE2b is now computed, and labels, section headers and the checksum file's name say which algorithm a checksum is. A checksum of a type the app still cannot compute, such as SHA3-256, is reported by name, with a pointer to the SHA256 or SHA512 one instead.
 - **More checksum files import.** The `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, Gentoo's `.DIGESTS`, and `openssl dgst` output, alongside `SHA256SUMS` and the rest. Where a file lists several checksums for the ISO, SHA256 or SHA512 is used ahead of SHA1 and MD5.
-- **No more silent fallback to another file's line.** A checksum file imported before the ISO is chosen is matched again once it is. When the file has no line for the ISO — a download saved as `ubuntu (1).iso`, say — the app and the CLI tell you which line they used instead.
-- **Paste the whole line.** `<hash>  file.iso`, `SHA256: <hash>` and digests written in groups are taken as they appear on download pages, in the app and in the CLI's `--expected`.
+- **Renamed downloads are recognised.** A checksum file imported before the ISO is chosen is matched again once it is. When the file has no line for the ISO — a download saved as `ubuntu (1).iso`, say — the app and the CLI tell you which line they used, and after verifying compare the download with every other line too, so it is matched to the name it was published under.
+- **Paste the whole line.** `<hash>  file.iso`, `SHA256: <hash>`, several lines of a SUMS file and digests written in groups are taken as they appear on download pages, in the app and in the CLI's `--expected`.
+- **No re-reads for answers already known.** Verifying an unchanged file again, or against a checksum pasted after the run, is answered from the digests already computed.
+- **A download still being written is not called corrupt.** A file that changes while it is read is reported as such, not as a mismatch.
 - **Disk images other than ISOs** — `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and more — can be dropped in, and **Browse...** can pick any file.
 - **Verifiable downloads.** Each release now comes with a `SHA256SUMS` file and build provenance for the Windows zip and the AppImage. See [Verifying your download](#verifying-your-download).
 
-Hash values, and how fast they are computed, are unchanged.
+Hash values, and how fast each type is computed, are unchanged.
 
 See the [full release notes](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest) for everything else.
 
@@ -37,14 +43,17 @@ Hash values are unchanged, and so is everything about how verification behaves. 
 
 ## Features
 
-- **Auto hash type**, selected by default, that identifies the algorithm from the length of the checksum you pasted and computes just that one — as fast as picking the type by hand, without needing to know which the vendor used. With no checksum pasted it computes SHA256 and SHA512 in one read, so one pasted afterwards usually verifies without a second pass.
+- **Auto hash type**, selected by default, that identifies the algorithm from the length of the checksum you pasted and computes just that one — as fast as picking the type by hand, without needing to know which the vendor used. SHA512 and BLAKE2b share a length, so for those it checks both in the same read, at the cost of one. With no checksum pasted it computes SHA256 and SHA512 in one read, so one pasted afterwards verifies without a second pass.
 - **Cancellable verification** that runs off the UI thread, with live progress, throughput, and an estimated time remaining for large ISO files.
-- **Smart checksum input**: pasted checksums are validated as you type, the algorithm is auto-detected from the checksum length, and mismatches highlight all differing characters in a side-by-side comparison panel below the result. Paste a whole line straight from a download page (`<hash>  file.iso`, `SHA256: <hash>`, a digest split into groups) and the checksum is taken out of it.
-- **Import checksum files** in plain, GNU, BSD, and `openssl dgst` styles: `SHA256SUMS`, `*.sha256`, `*.sha512`, `*.sha1`, `*.md5`, `*.txt`, the `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, and `.DIGESTS` files. The line for the selected ISO is picked automatically, even if you import before choosing the ISO, and you are warned when the file has no line for it.
-- **Never mistakes an unsupported checksum for a supported one.** BLAKE2b (Arch Linux's `b2sums.txt`) and SHA3 checksums have the same lengths as SHA512 and SHA256. Labels, section headers and file names are read so these are reported as unsupported instead of failing as a bogus mismatch.
+- **Smart checksum input**: pasted checksums are validated as you type, the algorithm is auto-detected from the checksum length, and mismatches highlight all differing characters in a side-by-side comparison panel below the result. Paste a whole line straight from a download page (`<hash>  file.iso`, `SHA256: <hash>`, several lines of a SUMS file, a digest split into groups) and the checksum is taken out of it, for your ISO.
+- **Import checksum files** in plain, GNU, BSD, and `openssl dgst` styles: `SHA256SUMS`, `*.sha256`, `*.sha512`, `*.sha1`, `*.md5`, `*.b2`, `*.txt`, the `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, and `.DIGESTS` files. The line for the selected ISO is picked automatically, even if you import before choosing the ISO. When the file has no line for it you are warned, and a download your browser saved as `name (1).iso` is still recognised by its contents.
+- **Finds the checksum file for you**: choose an ISO, and the `SHA256SUMS`, `CHECKSUM` or `<name>.iso.sha256` downloaded next to it fills in its checksum. Only a file that lists the ISO is used. See [Checksum files found next to the ISO](#checksum-files-found-next-to-the-iso).
+- **Checks the publisher's signature** on the checksum file (`SHA256SUMS.gpg`, `SHA256SUMS.sign`, a clearsigned `CHECKSUM`), so a match shows the checksum came from the publisher. It handles OpenPGP signatures with RSA and Ed25519 keys, and has its own code to check them, so GnuPG is not needed. See [Signed Checksum Files](#signed-checksum-files).
+- **No re-reads for answers already known**: digests computed for a file are kept for as long as it is unchanged, so verifying it again, or against a checksum pasted after the run, is instant.
+- **Guards against misleading results**: a file that changes while it is being read (a download still being written) is reported as such rather than as a mismatch, and a checksum labelled with an algorithm the app cannot compute, such as SHA3-256 with the length of SHA256, is reported by name rather than failing as a bogus mismatch.
 - **ISO and other disk images**: `.iso`, `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and other image and archive formats can be dropped in, and any file at all can be picked with **Browse...**.
-- **Drag and drop** an image or checksum file straight onto the matching section.
-- **SHA256, SHA512, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback. Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
+- **Drag and drop** an image or checksum file straight onto the matching section. A signature or a publisher's public key can be dropped too.
+- **SHA256, SHA512, BLAKE2b, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback (and for BLAKE2b on Windows, which CNG lacks). Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
 - **Light, dark, and system themes**, and it remembers your window, theme, last-used folders, and cache preference between runs.
 - **Headless CLI** (`iso-integrity-check-cli`) that shares the same core for scripting and automation.
 - **Cross-platform**: native Windows build and a portable Linux AppImage.
@@ -93,7 +102,7 @@ gh attestation verify ISO-Integrity-Check-<version>-x86_64.AppImage --repo Karoq
 Prerequisites:
 
 - CMake 3.21 or newer.
-- Qt 6.8 or newer with the `Core` and `Widgets` components (plus `Test` to run the C++ tests).
+- Qt 6.8 or newer with the `Core` and `Widgets` components (plus `Test` to run the C++ tests). The window tests run on Qt's offscreen platform, so they need no display, and keep their settings in a temporary directory rather than yours.
 - OpenSSL/libcrypto development headers are recommended on Linux/Unix for faster native hashing. If OpenSSL is missing, the build falls back to Qt hashing.
 - A C++17 compiler: MSVC (Visual Studio 2022+) on Windows, or GCC/Clang on Linux.
 
@@ -162,6 +171,10 @@ The hero image at the top of this file is produced from a real window capture, n
 
 It launches the built app, captures the window, trims the dead space below the footer, and composites it on the padded gradient at 1432x1180, overwriting `docs/screenshot.png`. Run it with nothing selected in the app, and leave the window at its default size — the script stops with an explanation rather than producing a distorted or clipped image if the proportions no longer fit. Pass `-QtBin` if the Qt runtime is not already beside the executable.
 
+### OpenPGP test fixtures
+
+The keys, signatures and clearsigned files in `tests/data/openpgp` come from GnuPG, made by `scripts/generate-openpgp-fixtures.sh`. The script fixes the clock, so the dates the tests check stay put, and checks every signature with gpg before keeping it. It needs regenerating only to add a fixture. Everything under `tests/data` is stored byte for byte (see `.gitattributes`): a changed line ending would break the signatures.
+
 ### Headless CLI
 
 The C++ CLI reuses the same core hashing and parsing logic:
@@ -175,7 +188,9 @@ build\Release\iso-integrity-check-cli.exe --file "C:\Downloads\example.iso" --ch
 ./build/iso-integrity-check-cli --file ./example.iso --algorithm SHA256
 ```
 
-`--algorithm` also accepts a comma-separated list, and `--all` covers every supported algorithm. Either way the file is read once and all requested digests are computed from that single pass:
+`--expected` takes a checksum in any of the forms a download page shows it: the bare digest, a whole `<hash>  <file>` line, `SHA256: <hash>`, `SHA256 (file) = <hash>`, or a checksum in space- or colon-separated groups. Without `--algorithm`, the algorithm comes from the checksum itself — from the tag or file name that names it, or else its length — and only that one is computed. A 128-character checksum with nothing to say which it is gets checked as both SHA512 and BLAKE2b, in the same read. A checksum of a type the CLI cannot compute is refused with a message naming it.
+
+`--algorithm` also accepts a comma-separated list (names are case-insensitive, and the spellings other tools print, such as `sha-256` or `blake2b`, work too), and `--all` covers every supported algorithm. Either way the file is read once and all requested digests are computed from that single pass:
 
 ```bash
 ./build/iso-integrity-check-cli --file ./example.iso --algorithm SHA256,SHA512
@@ -184,13 +199,25 @@ build\Release\iso-integrity-check-cli.exe --file "C:\Downloads\example.iso" --ch
 
 With one algorithm the output keeps the `Algorithm:` / `Computed:` form. With several, each is listed as `<NAME>: <hash>`. When an expected checksum is supplied alongside several algorithms, the one whose length matches the expected value is the one verified, and the CLI prints `Verified against: <NAME>`.
 
+When `--checksum-file` has no line naming the `--file` ISO (a renamed download, for example), a warning on stderr names the entry used instead. If the file lists other entries, the ISO is compared with them too, and a match against one of them is reported as a `MATCH` naming that entry, since the bytes are exactly what the vendor published under that name.
+
 `--unbuffered` reads past the operating system's file cache rather than through it, so checking a large ISO does not evict the rest of the system's cached data. See [Performance](#performance) for when that is worth it.
 
-Exit codes: `0` = match or hash-only success, `1` = mismatch, `2` = error.
+`--find-checksum` (`-F`) uses the checksum file downloaded next to the ISO, found the same way the app finds it, and prints which one it used. Whenever a checksum file is used, its signature is checked too. The tool looks next to the file for the signature, or `--signature` names it. The keys you trust in the app count, plus any given with `--key` for that run:
+
+```bash
+# Find SHA256SUMS next to the ISO, and check SHA256SUMS.gpg if it is there
+./build/iso-integrity-check-cli --file ./ubuntu-24.04-desktop-amd64.iso --find-checksum
+# For a script: trust this key for the run, and fail unless the signature is good
+./build/iso-integrity-check-cli --file ./ubuntu-24.04-desktop-amd64.iso --find-checksum \
+    --key ./ubuntu-cdimage-key.asc --require-signature
+```
+
+A bad signature stops the run before the ISO is read, since none of the file's checksums can be relied on. A signature from a key you have not trusted is reported with the key's fingerprint and does not fail the run unless `--require-signature` is given. That option also fails when there is no signature at all.
+
+Exit codes: `0` = match or hash-only success, `1` = mismatch, a bad signature on the checksum file, or no good signature with `--require-signature`, `2` = error (including no checksum file found by `--find-checksum`).
 
 On mismatch, the CLI prints `MISMATCH:` and the computed hash. Per-character diff highlighting and position summaries are GUI-only.
-
-`--expected` takes a checksum in any of the forms a download page shows it: the bare digest, a whole `<hash>  <file>` line, `SHA256: <hash>`, or `SHA256 (file) = <hash>`. When `--checksum-file` has no line naming the `--file` ISO (a renamed download, for example), the first entry is used as before and a warning naming it is printed on stderr.
 
 ## Standalone Build (Export For Distribution)
 
@@ -253,17 +280,20 @@ It generates a temporary sample (or use `--file` on a real ISO), then times a re
 
 - SHA256
 - SHA512
+- BLAKE2b (BLAKE2b-512, as `b2sum` prints it; Arch Linux publishes these)
 - SHA1
 - MD5
 
-SHA1 and MD5 are included for older ISO sources, but they are not considered strong for modern security verification. Prefer SHA256 or SHA512 when the vendor provides them.
+SHA1 and MD5 are included for older ISO sources, but they are not considered strong for modern security verification. Prefer SHA256, SHA512, or BLAKE2b when the vendor provides them.
+
+SHA512 and BLAKE2b checksums are both 128 hexadecimal characters, so a bare 128-character checksum does not say which it is. Rather than guess — and report an intact download as corrupt when the guess is wrong — the app computes both in the same read and accepts whichever matches. When the checksum file says which (a `BLAKE2b (file) =` tag, a `# BLAKE2B HASH` section, or a file named `b2sums.txt` or `SHA512SUMS`), only that one is computed.
 
 ## Supported Checksum Files
 
 The app can import common checksum files such as:
 
 - `SHA256SUMS`, `SHA512SUMS`, `MD5SUMS` and other `*SUMS` / `*sum` files
-- `.sha256`, `.sha512`, `.sha1`, `.md5`, and their `.sha256sum` spellings
+- `.sha256`, `.sha512`, `.b2`, `.sha1`, `.md5`, and their `.sha256sum` spellings
 - `.txt`
 - `CHECKSUM` files (Fedora, Rocky Linux, AlmaLinux, CentOS Stream) and FreeBSD's `CHECKSUM.SHA512-*`
 - `.DIGESTS` files (Gentoo)
@@ -282,18 +312,56 @@ SHA2-256(example.iso)= f2ca1bb6c7e907d06dafe4687e579fce
 Choosing the entry:
 
 - The line naming the selected ISO wins. If it is listed under several algorithms, SHA256 or SHA512 is preferred over SHA1 or MD5.
-- If no line names it, the first entry is used, and the app says so, naming the file that entry is for. That usually means the download was renamed.
+- If no line names it, the first entry is used, and the app says so, naming the file that entry is for. That usually means the download was renamed, so after verifying, the file is compared with every other entry too: a download saved as `ubuntu (1).iso` matches the entry for `ubuntu.iso` and is reported as such.
 - Importing before choosing the ISO is fine: as long as the expected checksum has not been edited, the file is read again for the ISO's own line when you choose it.
 
-Unsupported algorithms are recognised rather than misread. A `BLAKE2b (file) = ...` or `SHA3-256 (file) = ...` label, a `# BLAKE2B HASH` section header, or a file named like `b2sums.txt` marks its checksums as ones this app cannot compute. You get a message saying so, instead of a false mismatch against SHA512 or SHA256 of the same length.
+Labels are read rather than lengths guessed. A `BLAKE2b (file) = ...` label, a `# BLAKE2B HASH` section header, or a file named like `b2sums.txt` marks its checksums as BLAKE2b. A `SHA3-256 (file) = ...` label, or another algorithm this app cannot compute (SHA384, SHA3, BLAKE3, BLAKE2b-256), gets a message naming it, instead of a false mismatch against SHA256 or SHA512 of the same length.
+
+A clearsigned file is read only between its signature markers. Lines outside the signed part are ignored, so nothing unsigned can slip in beside the signed checksums.
 
 Checksum files larger than 1 MB are rejected.
+
+### Checksum files found next to the ISO
+
+When you choose an ISO and the expected checksum is empty, the app looks in the ISO's folder for the checksum file downloaded with it. That covers names like `SHA256SUMS`, `sha256sum.txt`, Fedora's `*-CHECKSUM`, `<name>.iso.sha256` and `<name>.iso.DIGESTS`, and the same for other disk images. It fills in the ISO's checksum from that file and says which file and line it used.
+
+A file is used only if it lists the ISO by name, or is named after the ISO and holds a single checksum. Other files that happen to share the folder are never used, and nor is one that lists the ISO only under an algorithm the app cannot compute. When several qualify, a signed one wins over an unsigned one, then the strongest hash wins. Choosing another ISO that the file does not list, or one in another folder, clears the checksum again.
+
+To turn this off, uncheck **Options > Look for checksum files next to the ISO**.
+
+## Signed Checksum Files
+
+A checksum shows the download matches the checksum file. It says nothing about who wrote that file: someone who can replace the ISO on a mirror can often replace `SHA256SUMS` beside it. That is why distributions sign their checksum files. Ubuntu publishes `SHA256SUMS.gpg`, Debian `SHA256SUMS.sign`, and Fedora clearsigns its `CHECKSUM` file. The app checks that signature whenever there is one.
+
+When a checksum file is imported or found, the line under the expected checksum says what its signature shows:
+
+- **Signed by a key you trust** (green): the checksum is the publisher's own. A match then means the ISO is exactly what they released, and the result says so.
+- **Signed by a key you have not added** (blue): the line shows the signing key's fingerprint. If the publisher's website lists the same one, click **Add publisher key...** and choose their public key file.
+- **Not valid** (red): the file was changed after it was signed, or the signature belongs to another file. It is also not valid if it was made after the key expired, or by a key revoked as compromised. **Calculate / Verify** refuses to compare the ISO against that file.
+- **Cannot be checked**: the signature uses something the app does not support (below), or SHA-1, which is no longer safe for signatures.
+- **No signature found**: the checksum shows the download is intact, but not who published it.
+
+The line applies to the checksum as it was read from the file. Type or paste another over it, and the signature no longer speaks for it.
+
+Trusting a key is your decision, made once per publisher. Before you trust one, compare its fingerprint with the one the publisher lists on its own website. A key that came with the download proves nothing by itself, since whoever could replace the ISO could replace the key too. The prompt shows the fingerprint, and says whether this is the key that signed the checksum file in front of you.
+
+Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed. Dropping a key file on the window offers to add it too. The app and the CLI share the same keys, stored in `~/.local/share/KaroqDave/ISO Integrity Check/trusted-keys` on Linux and `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check\trusted-keys` on Windows.
+
+Supported: OpenPGP version 4 keys and signatures, which is what GnuPG makes. Keys can be RSA of 2048 bits or more, or Ed25519, including signing subkeys. Signatures can be binary or ASCII-armored, detached (`.gpg`, `.sig`, `.asc` or `.sign` next to the checksum file) or clearsigned.
+
+Not supported, and reported as such rather than guessed at:
+
+- DSA and ECDSA keys, and version 6 keys.
+- signify and minisign signatures.
+- Signatures over the ISO itself, such as Arch Linux's and Tails' `.iso.sig`. Check those with `gpg --verify`.
 
 ## How To Use
 
 1. Click **Browse...** and select an `.iso` file or other disk image, or drag and drop one onto the ISO file section.
-2. Paste the expected checksum from the vendor's download page, or click **Import checksum file...** (dragging a checksum file onto the verification input section works too). A whole line copied from a checksum list is fine; the checksum is taken out of it.
+2. If the checksum file is in the same folder, the expected checksum is already filled in. Otherwise paste it from the vendor's download page, or click **Import checksum file...** (dragging a checksum file onto the verification input section works too). A whole line copied from a checksum list is fine; the checksum is taken out of it.
 3. Click **Calculate / Verify**.
+
+If the checksum file is signed, the line under the expected checksum says by whom. See [Signed Checksum Files](#signed-checksum-files).
 
 The hash type starts on **Auto**, so step 2 does not require knowing whether the vendor published SHA256 or SHA512 — Auto detects it from the checksum you pasted, at no cost over picking the type yourself.
 
@@ -301,19 +369,21 @@ While verification runs, the button changes to **Cancel** so you can stop a long
 
 ### Choosing a hash type
 
-**Auto** identifies the hash type from the length of the expected checksum — every supported type has a distinct one — and computes only that type. Verifying under Auto therefore costs exactly what selecting the type by hand costs: one digest, one read. You save the step of knowing whether the vendor published SHA256 or SHA512, not any speed.
+**Auto** identifies the hash type from the expected checksum — the algorithm its checksum file or line names, or else its length — and computes only that type. Verifying under Auto therefore costs what selecting the type by hand costs: one read. You save the step of knowing whether the vendor published SHA256 or SHA512, not any speed.
 
-With no checksum pasted there is nothing to identify, so Auto computes SHA256 and SHA512 in a single read. That second digest is a hedge: a checksum pasted after the run usually verifies straight from the cache rather than re-reading a multi-gigabyte file.
+The one length two supported types share is 128 characters, SHA512 and BLAKE2b. With nothing to say which, Auto checks both; they are computed side by side from the same read, so it takes about as long as SHA512 alone, and the result names the one that matched.
 
-Switching to a hash type the run did not compute needs a fresh run. Digests accumulate across runs for as long as the file is unchanged, so a type computed earlier stays instant to switch back to.
+With no checksum pasted there is nothing to identify, so Auto computes SHA256 and SHA512 in a single read. That second digest is a hedge: paste a SHA256 or SHA512 checksum after the run and **Calculate / Verify** answers straight away from the digests already computed, rather than re-reading a multi-gigabyte file.
+
+Switching to a hash type the run did not compute needs a fresh run. Digests accumulate across runs for as long as the file is unchanged — same path, size, and modification time — so a type computed earlier stays instant to switch back to, or to verify against again. **Clear** forgets them.
 
 With a specific type selected, changing it clears the computed field rather than relabelling the old digest, since a hash from one algorithm must never be displayed under another's name.
-
-A pasted 128-character checksum is read as SHA512, but BLAKE2b checksums are 128 characters too. If one of those is pasted, the result is a mismatch, and the app points this out. Imported files do not have this problem, because their labels and names are checked.
 
 ### When the checksums differ
 
 On a mismatch, the expected and computed fields are outlined in orange and a comparison panel appears below the result, highlighting every differing character and listing the 1-based positions of the differences.
+
+If the ISO changes while it is being read — most often because a download manager is still writing it — the result is an error saying so, not a mismatch: the digest of a half-written file describes neither version, and calling it a mismatch would wrongly suggest a corrupt download.
 
 The app streams files in chunks, so large ISO files are not loaded fully into memory.
 
