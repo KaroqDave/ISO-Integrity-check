@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Keeps the workflows' actions current, including the security fixes in
+  # them. The release workflow runs with write access, so a stale action there
+  # is worth knowing about.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"

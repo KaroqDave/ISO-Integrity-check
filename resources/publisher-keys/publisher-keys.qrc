@@ -1,0 +1,14 @@
+<RCC>
+    <qresource prefix="/publisher-keys">
+        <file>publishers.json</file>
+        <file>archlinux-pierre-schmitz.asc</file>
+        <file>bazzite-cosign.pub</file>
+        <file>cachyos.asc</file>
+        <file>debian-cd-2009.asc</file>
+        <file>debian-cd-2011.asc</file>
+        <file>fedora-44.asc</file>
+        <file>fedora-45.asc</file>
+        <file>linuxmint.asc</file>
+        <file>ubuntu-cdimage-2012.asc</file>
+    </qresource>
+</RCC>

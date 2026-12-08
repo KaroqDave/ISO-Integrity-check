@@ -37,7 +37,8 @@ QStringList parseAlgorithmList(const QString& value)
 {
     QStringList algorithms;
     for (const QString& part : value.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-        const QString name = part.trimmed().toUpper();
+        const QString trimmed = part.trimmed();
+        const QString name = iso::canonicalHashName(trimmed).value_or(trimmed.toUpper());
         if (!name.isEmpty() && !algorithms.contains(name)) {
             algorithms.append(name);
         }
@@ -279,8 +280,8 @@ int main(int argc, char* argv[])
         if (unbufferedAvailable) {
             out << Qt::endl << QStringLiteral("Buffered versus unbuffered, native backend") << Qt::endl;
             for (const QString& algorithm : algorithms) {
-                const qint64 unbufferedMs = timeFastestPass(
-                    passes, [&]() { iso::bench::hashWithBackend(filePath, {algorithm}, true, true); });
+                const qint64 unbufferedMs =
+                    timeFastestPass(passes, [&]() { iso::bench::hashWithBackend(filePath, {algorithm}, true, true); });
                 printRow(out, QStringLiteral("%1, unbuffered").arg(algorithm), fileSize, unbufferedMs);
             }
         }

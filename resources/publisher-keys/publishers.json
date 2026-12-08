@@ -1,0 +1,68 @@
+{
+    "comment": "Release keys built into the app and trusted without the user adding them. Each fingerprint was taken from the publisher's own page named in source, never from the key. The loader drops any key whose fingerprint is not the one listed here. scripts/fetch-publisher-key.sh fetches an OpenPGP key by fingerprint.",
+    "keys": [
+        {
+            "publisher": "Arch Linux",
+            "file": "archlinux-pierre-schmitz.asc",
+            "format": "openpgp",
+            "fingerprint": "3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C",
+            "source": "https://archlinux.org/download/"
+        },
+        {
+            "publisher": "Bazzite",
+            "file": "bazzite-cosign.pub",
+            "format": "cosign",
+            "fingerprint": "EFAAE036A5AFEFCFE2C64686DB0311AB64E57AE794BE634D80C25286695336A6",
+            "source": "https://github.com/ublue-os/bazzite/blob/main/cosign.pub"
+        },
+        {
+            "publisher": "CachyOS",
+            "file": "cachyos.asc",
+            "format": "openpgp",
+            "fingerprint": "882DCFE48E2051D48E2562ABF3B607488DB35A47",
+            "source": "https://wiki.cachyos.org/cachyos_basic/download/"
+        },
+        {
+            "publisher": "Debian",
+            "file": "debian-cd-2011.asc",
+            "format": "openpgp",
+            "fingerprint": "DF9B9C49EAA9298432589D76DA87E80D6294BE9B",
+            "source": "https://www.debian.org/CD/verify"
+        },
+        {
+            "publisher": "Debian",
+            "file": "debian-cd-2009.asc",
+            "format": "openpgp",
+            "fingerprint": "10460DAD76165AD81FBC0CE9988021A964E6EA7D",
+            "source": "https://www.debian.org/CD/verify"
+        },
+        {
+            "publisher": "Fedora",
+            "file": "fedora-44.asc",
+            "format": "openpgp",
+            "fingerprint": "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6",
+            "source": "https://fedoraproject.org/security/"
+        },
+        {
+            "publisher": "Fedora",
+            "file": "fedora-45.asc",
+            "format": "openpgp",
+            "fingerprint": "4F50A6114CD5C6976A7F1179655A4B02F577861E",
+            "source": "https://fedoraproject.org/security/"
+        },
+        {
+            "publisher": "Linux Mint",
+            "file": "linuxmint.asc",
+            "format": "openpgp",
+            "fingerprint": "27DEB15644C6B3CF3BD7D291300F846BA25BAE09",
+            "source": "https://linuxmint-installation-guide.readthedocs.io/en/latest/verify.html"
+        },
+        {
+            "publisher": "Ubuntu",
+            "file": "ubuntu-cdimage-2012.asc",
+            "format": "openpgp",
+            "fingerprint": "843938DF228D22F7B3742BC0D94AA3F0EFE21092",
+            "source": "https://ubuntu.com/tutorials/how-to-verify-ubuntu"
+        }
+    ]
+}

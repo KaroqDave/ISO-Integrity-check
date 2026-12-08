@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 
 if(WIN32)
-    project(ISOIntegrityCheck VERSION 1.4.0 LANGUAGES CXX RC)
+    project(ISOIntegrityCheck VERSION 1.5.0 LANGUAGES CXX RC)
 else()
-    project(ISOIntegrityCheck VERSION 1.4.0 LANGUAGES CXX)
+    project(ISOIntegrityCheck VERSION 1.5.0 LANGUAGES CXX)
 endif()
 
 set(CMAKE_CXX_STANDARD 17)
@@ -14,6 +14,18 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
+
+# Shown beside the version in preview and nightly builds, such as "PR 4 preview
+# build 42"; empty for releases. Display only: PROJECT_VERSION, which the
+# release workflow checks tags against, does not change. build.yml sets it.
+set(ISO_BUILD_LABEL "$ENV{ISO_BUILD_LABEL}" CACHE STRING "Label shown beside the version in preview builds")
+# No "#" or quotes: it travels as a compiler definition.
+if(NOT ISO_BUILD_LABEL MATCHES "^[-+. A-Za-z0-9]*$")
+    message(FATAL_ERROR "ISO_BUILD_LABEL may hold only letters, digits, spaces and -+.")
+endif()
+# Only the files that show it, so a new run number does not rebuild every object file.
+set_property(SOURCE src/gui/main_window.cpp src/cli/main.cpp tests/test_gui.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS "ISO_BUILD_LABEL=\"${ISO_BUILD_LABEL}\"")
 
 option(ISO_BUILD_TESTS "Build ISO Integrity Check C++ tests" ON)
 option(ISO_BUILD_BENCH "Build the iso-hash-bench hashing benchmark tool" ${ISO_BUILD_TESTS})
@@ -60,29 +72,50 @@ if(ISO_USE_OPENSSL)
 endif()
 
 set(ISO_CORE_SOURCES
+    src/core/builtin_keys.cpp
+    src/core/builtin_keys.h
     src/core/checksum.cpp
     src/core/checksum.h
+    src/core/cosign.cpp
+    src/core/cosign.h
+    src/core/data_directory.cpp
+    src/core/data_directory.h
+    src/core/discovery.cpp
+    src/core/discovery.h
+    src/core/image_signature.cpp
+    src/core/image_signature.h
+    src/core/openpgp.cpp
+    src/core/openpgp.h
+    src/core/public_key_crypto.cpp
+    src/core/public_key_crypto.h
+    src/core/signatures.cpp
+    src/core/signatures.h
     src/core/verifier.cpp
     src/core/verifier.h
+    resources/publisher-keys/publisher-keys.qrc
 )
 
+# Everything of the GUI but its main(), so the window tests can link it too.
 set(ISO_GUI_SOURCES
     src/gui/app_settings.cpp
     src/gui/app_settings.h
-    src/gui/main.cpp
+    src/gui/file_dialogs.cpp
+    src/gui/file_dialogs.h
     src/gui/main_window.cpp
     src/gui/main_window.h
     src/gui/theme.cpp
     src/gui/theme.h
+    src/gui/trusted_keys_dialog.cpp
+    src/gui/trusted_keys_dialog.h
     src/gui/verification_controller.cpp
     src/gui/verification_controller.h
     resources/resources.qrc
 )
 
 if(WIN32)
-    add_executable(iso-integrity-check WIN32 ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES})
+    add_executable(iso-integrity-check WIN32 ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES} src/gui/main.cpp)
 else()
-    add_executable(iso-integrity-check ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES})
+    add_executable(iso-integrity-check ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES} src/gui/main.cpp)
 endif()
 
 target_include_directories(iso-integrity-check PRIVATE src)
@@ -94,7 +127,8 @@ if(ISO_HAS_OPENSSL)
 endif()
 
 if(WIN32)
-    target_link_libraries(iso-integrity-check PRIVATE bcrypt)
+    # comdlg32: the system's open-file dialog (src/gui/file_dialogs.cpp).
+    target_link_libraries(iso-integrity-check PRIVATE bcrypt comdlg32)
 
     # The Windows version resource is generated so PROJECT_VERSION stays the only
     # place a release is bumped. The icon path is absolute because the generated
@@ -150,8 +184,11 @@ if(ISO_BUILD_TESTS)
     add_executable(iso-core-tests
         ${ISO_CORE_SOURCES}
         tests/test_core.cpp
+        tests/test_image_signatures.cpp
+        tests/test_signatures.cpp
     )
     target_include_directories(iso-core-tests PRIVATE src)
+    target_compile_definitions(iso-core-tests PRIVATE ISO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     target_link_libraries(iso-core-tests PRIVATE Qt6::Core Qt6::Test)
     if(ISO_HAS_OPENSSL)
         target_link_libraries(iso-core-tests PRIVATE OpenSSL::Crypto)
@@ -166,6 +203,34 @@ if(ISO_BUILD_TESTS)
     if(WIN32)
         set_tests_properties(iso-core-tests PROPERTIES
             ENVIRONMENT "PATH=${QT_INSTALL_PREFIX}/bin;$ENV{PATH}")
+    endif()
+
+    # The main window on Qt's offscreen platform: no display is needed, and the
+    # test keeps its settings in a temporary directory rather than the user's.
+    add_executable(iso-gui-tests
+        ${ISO_CORE_SOURCES}
+        ${ISO_GUI_SOURCES}
+        tests/test_gui.cpp
+    )
+    target_include_directories(iso-gui-tests PRIVATE src)
+    target_link_libraries(iso-gui-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::Test)
+    target_compile_definitions(iso-gui-tests PRIVATE
+        ISO_APP_VERSION="${PROJECT_VERSION}"
+        ISO_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    if(ISO_HAS_OPENSSL)
+        target_link_libraries(iso-gui-tests PRIVATE OpenSSL::Crypto)
+        target_compile_definitions(iso-gui-tests PRIVATE ISO_HAS_OPENSSL)
+    endif()
+
+    if(WIN32)
+        target_link_libraries(iso-gui-tests PRIVATE bcrypt comdlg32)
+    endif()
+
+    add_test(NAME iso-gui-tests COMMAND iso-gui-tests)
+    set_tests_properties(iso-gui-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        set_tests_properties(iso-gui-tests PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PATH=${QT_INSTALL_PREFIX}/bin;$ENV{PATH}")
     endif()
 endif()
 

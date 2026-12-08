@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/checksum.h"
+
 #include <QHash>
 #include <QString>
 #include <QStringList>
@@ -28,6 +30,26 @@ struct VerificationResult {
     // Every algorithm computed during the run, keyed by name. Contains at least
     // the verified algorithm; more when extras were requested via alsoCompute.
     QHash<QString, QString> computedHashes;
+    // The algorithm computedHash belongs to. On a match against one of the
+    // accepted alternatives, that alternative rather than the one requested.
+    QString algorithm;
+    // The raw digests of each TrailingDigestRequest, in the order requested.
+    QList<QByteArray> trailingDigests;
+};
+
+// A digest of the file followed by `trailer`, which is what an OpenPGP
+// signature over the file is made from. Computed in the same read as the
+// checksums, so checking a signature over an image costs no second read.
+struct TrailingDigestRequest {
+    QCryptographicHash::Algorithm algorithm;
+    QByteArray trailer;
+};
+
+struct FileDigests {
+    // Hexadecimal, keyed by algorithm name.
+    QHash<QString, QString> hashes;
+    // Raw, one per TrailingDigestRequest.
+    QList<QByteArray> trailing;
 };
 
 // How reading the file interacts with the operating system's page cache.
@@ -51,8 +73,9 @@ inline CancelToken makeCancelToken()
     return std::make_shared<std::atomic<bool>>(false);
 }
 
-// Throws std::runtime_error when the file cannot be opened or is not read to
-// completion. Prefer verifyChecksum(), which reports those as an Error result.
+// Throws std::runtime_error when the file cannot be opened, is not read to
+// completion, or changes while it is being read. Prefer verifyChecksum(), which
+// reports those as an Error result.
 QString calculateFileHash(
     const QString& filePath,
     const QString& algorithm,
@@ -71,10 +94,27 @@ QHash<QString, QString> calculateFileHashes(
     CancelToken cancelToken = {},
     IoPolicy ioPolicy = IoPolicy::Buffered);
 
+// calculateFileHashes(), and the trailing digests too, from the same read.
+FileDigests calculateFileDigests(
+    const QString& filePath,
+    const QStringList& algorithms,
+    const QList<TrailingDigestRequest>& trailing,
+    ProgressCallback progressCallback = {},
+    CancelToken cancelToken = {},
+    IoPolicy ioPolicy = IoPolicy::Buffered);
+
 // Never throws: I/O and hashing failures come back as VerificationStatus::Error.
 // Algorithms named in alsoCompute are computed in the same pass and returned in
-// VerificationResult::computedHashes; only `algorithm` is compared against the
-// expected value. Unsupported names in alsoCompute are ignored.
+// VerificationResult::computedHashes, but not compared against the expected
+// value. Unsupported names in alsoCompute are ignored.
+//
+// acceptedAlternatives are other algorithms the expected checksum may belong to
+// because its length does not tell them apart (SHA512 and BLAKE2b are both 128
+// characters). Each is computed in the same pass, and a match against any of
+// them is a match; VerificationResult::algorithm says which one it was. Names
+// whose checksum length differs from `algorithm`'s are ignored.
+//
+// trailingDigests come back in VerificationResult::trailingDigests.
 VerificationResult verifyChecksum(
     const QString& filePath,
     const QString& expectedChecksum,
@@ -82,9 +122,36 @@ VerificationResult verifyChecksum(
     ProgressCallback progressCallback = {},
     CancelToken cancelToken = {},
     const QStringList& alsoCompute = {},
-    IoPolicy ioPolicy = IoPolicy::Buffered);
+    IoPolicy ioPolicy = IoPolicy::Buffered,
+    const QStringList& acceptedAlternatives = {},
+    const QList<TrailingDigestRequest>& trailingDigests = {});
+
+// The verdict verifyChecksum() reaches once the digests are in hand, for callers
+// that already hold them (the GUI answers from digests an earlier run computed
+// for the same file). A match against any of `accepted` is a match, reported
+// under the algorithm that matched; the first is the one reported otherwise. A
+// mismatch is only meaningful when every accepted algorithm is in
+// computedHashes. Does not validate the expected checksum.
+VerificationResult compareChecksum(
+    const QString& expectedChecksum, const QStringList& accepted, const QHash<QString, QString>& computedHashes);
 
 QString formatStatusMessage(VerificationStatus status, const QString& message);
+
+// Reconsiders a mismatch in light of the checksum listing `selected` came from,
+// whose other entries may describe this file under another name. When the
+// listing had no entry for the ISO's name and its contents match another entry,
+// the download is intact and was only renamed (a browser's " (1)" suffix, say):
+// the result becomes a match naming that entry. When the ISO's own entry
+// mismatched but another matches, the verdict stands and the returned note says
+// which file it actually is. Otherwise the result is untouched and the note
+// empty. Only entries whose algorithm the run computed can be checked.
+// `renamedEntry`, when given, receives the entry a renamed file matched.
+QString reconcileWithListing(
+    VerificationResult& result,
+    const ParsedChecksum& selected,
+    const QList<ParsedChecksum>& listing,
+    const QString& listingName,
+    ParsedChecksum* renamedEntry = nullptr);
 
 // Instrumentation for the iso-hash-bench tool, not part of the app's API. These
 // expose the read pipeline and the backend choice so a benchmark can tell an

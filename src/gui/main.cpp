@@ -1,3 +1,4 @@
+#include "core/data_directory.h"
 #include "gui/app_settings.h"
 #include "gui/main_window.h"
 #include "gui/theme.h"
@@ -37,6 +38,9 @@ int main(int argc, char* argv[])
     QApplication::setOrganizationName(QStringLiteral("KaroqDave"));
     QApplication::setApplicationName(QStringLiteral("ISO Integrity Check"));
     QApplication::setApplicationVersion(QStringLiteral(ISO_APP_VERSION));
+    // Before anything reads settings: nothing is to be written outside the
+    // app's folder, Qt's own settings included.
+    iso::keepQtSettingsInDataDirectory();
 
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/app.ico")));
 
@@ -44,7 +48,8 @@ int main(int argc, char* argv[])
     iso::applyTheme(app, settings.theme);
 
     MainWindow window(settings.theme);
-    const LaunchOptions launchOptions = parseLaunchOptions(app.arguments());
+    // The first argument is the program itself.
+    const LaunchOptions launchOptions = parseLaunchOptions(app.arguments().mid(1));
     if (!launchOptions.paths.isEmpty()) {
         window.handleLaunchArgs(launchOptions.paths, launchOptions.autoVerify);
     }
