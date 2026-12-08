@@ -6,8 +6,10 @@
 
 #include "core/builtin_keys.h"
 #include "core/cosign.h"
+#include "core/data_directory.h"
 #include "core/signatures.h"
 #include "gui/app_settings.h"
+#include "gui/file_dialogs.h"
 #include "gui/main_window.h"
 #include "gui/trusted_keys_dialog.h"
 
@@ -25,7 +27,6 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
-#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
@@ -163,6 +164,8 @@ class MainWindowTests : public QObject {
     void builtInKeyConfirmsARealChecksumFile();
     void switchedOffBuiltInKeyCanBeSwitchedBackOn();
     void trustedKeysDialogListsBuiltInKeys();
+    void settingsAndKeysAreKeptInTheDataFolder();
+    void fileFiltersAreGivenToWindowsInItsForm();
     void previewBuildIsNamedInTheTitleAndAbout();
 
   private:
@@ -196,15 +199,9 @@ void MainWindowTests::init()
     dir_ = std::make_unique<QTemporaryDir>();
     QVERIFY(dir_->isValid());
 
-    // Each test starts with the default settings and no trusted keys. In test
-    // mode the key store is under ~/.qttest, not the user's own.
-    QSettings(
-        QSettings::defaultFormat(),
-        QSettings::UserScope,
-        QStringLiteral("KaroqDave"),
-        QStringLiteral("ISO Integrity Check"))
-        .clear();
-    QDir(iso::TrustedKeyStore::defaultDirectory()).removeRecursively();
+    // Each test starts with the default settings and no trusted keys: no data
+    // folder at all, as on a first run.
+    QDir(iso::dataDirectory()).removeRecursively();
 
     openWindow();
 }
@@ -859,6 +856,58 @@ void MainWindowTests::trustedKeysDialogListsBuiltInKeys()
     QCOMPARE(store.keys().size(), 1);
 }
 
+void MainWindowTests::settingsAndKeysAreKeptInTheDataFolder()
+{
+    // Opening the window reads settings and keys, and writes nothing.
+    const QDir data(iso::dataDirectory());
+    QVERIFY(!data.exists());
+
+    // Choosing an ISO remembers its folder, in settings.ini and nowhere else.
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS.gpg")).isEmpty());
+    window_->handleLaunchArgs({writeFile(QStringLiteral("example.iso"), ExampleIso)});
+    QCOMPARE(
+        data.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden),
+        QStringList{QStringLiteral("settings.ini")});
+    QCOMPARE(iso::loadAppSettings().lastIsoDir, dir_->path());
+
+    iso::AppSettings settings = iso::loadAppSettings();
+    settings.unbufferedReads = true;
+    iso::saveAppSettings(settings);
+    QVERIFY(QFileInfo(data.filePath(QStringLiteral("settings.ini"))).isFile());
+    QVERIFY(iso::loadAppSettings().unbufferedReads);
+
+    trustFixtureKey(QStringLiteral("rsa.asc"));
+    QVERIFY(
+        QFileInfo(data.filePath(QStringLiteral("trusted-keys/") + RsaFingerprint + QStringLiteral(".pgp"))).isFile());
+    iso::TrustedKeyStore().setBuiltInKeyEnabled(UbuntuFingerprint, false);
+    QVERIFY(QFileInfo(data.filePath(QStringLiteral("trusted-keys/disabled-built-in-keys.txt"))).isFile());
+
+#ifndef Q_OS_WIN
+    // Qt's own settings, which its file dialog keeps, go there too. Not on
+    // Windows, where they are in the registry and the app does not use Qt's
+    // file dialog.
+    QSettings(QSettings::UserScope, QStringLiteral("QtProject")).setValue(QStringLiteral("FileDialog/test"), 1);
+    QVERIFY(QFileInfo(data.filePath(QStringLiteral("QtProject.conf"))).isFile());
+#endif
+}
+
+void MainWindowTests::fileFiltersAreGivenToWindowsInItsForm()
+{
+    const QChar nul(0);
+    QCOMPARE(
+        iso::windowsFileFilter(QStringLiteral("Public keys (*.asc *.gpg);;All files (*)")),
+        QStringLiteral("Public keys (*.asc *.gpg)") + nul + QStringLiteral("*.asc;*.gpg") + nul +
+            QStringLiteral("All files (*)") + nul + QStringLiteral("*.*") + nul + nul);
+    QCOMPARE(
+        iso::windowsFileFilter(QStringLiteral("Checksum files (*SUMS *CHECKSUM*)")),
+        QStringLiteral("Checksum files (*SUMS *CHECKSUM*)") + nul + QStringLiteral("*SUMS;*CHECKSUM*") + nul + nul);
+    // A name with no patterns shows every file.
+    QCOMPARE(
+        iso::windowsFileFilter(QStringLiteral("Anything")),
+        QStringLiteral("Anything") + nul + QStringLiteral("*.*") + nul + nul);
+}
+
 void MainWindowTests::droppedIsoSignatureIsUsedForARenamedDownload()
 {
     const QString isoPath = writeFile(QStringLiteral("download.iso"), ExampleIso);
@@ -914,14 +963,13 @@ int main(int argc, char* argv[])
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
 
-    // Keep the window's settings (last folders, geometry) out of the user's own.
-    QTemporaryDir settingsDir;
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-    // And the trusted keys out of the user's own store.
-    QStandardPaths::setTestModeEnabled(true);
+    // The app's data folder, which would be next to the test program: its
+    // settings and trusted keys, and Qt's own settings.
+    QTemporaryDir dataParent;
+    iso::setDataDirectory(dataParent.filePath(QStringLiteral("data")));
 
     QApplication app(argc, argv);
+    iso::keepQtSettingsInDataDirectory();
     MainWindowTests tests;
     return QTest::qExec(&tests, argc, argv);
 }

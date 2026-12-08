@@ -1,16 +1,19 @@
 #include "core/builtin_keys.h"
 #include "core/checksum.h"
+#include "core/data_directory.h"
 #include "core/discovery.h"
 #include "core/openpgp.h"
 #include "core/public_key_crypto.h"
 #include "core/signatures.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTimeZone>
@@ -113,6 +116,7 @@ class SignatureTests : public QObject {
     void builtInKeysAreTheListedOnes();
     void builtInKeyVerifiesARealRelease();
     void builtInKeysCanBeSwitchedOff();
+    void dataFolderIsNextToTheProgram();
     void listingSignatureIsFoundNextToChecksumFile();
     void signifySignatureIsReportedUnsupported();
     void discoveryFindsSignedListingForIso();
@@ -577,6 +581,40 @@ void SignatureTests::builtInKeysCanBeSwitchedOff()
     QCOMPARE(count(TrustedKeys::from(reopened)), all);
     QVERIFY(reopened.builtInKeyEnabled(UbuntuFingerprint));
     QVERIFY(reopened.disabledBuiltInKeys().isEmpty());
+}
+
+void SignatureTests::dataFolderIsNextToTheProgram()
+{
+    const QString programFolder = QCoreApplication::applicationDirPath();
+    const QString nextToProgram = QDir(programFolder).filePath(QStringLiteral("ISO Integrity Check data"));
+    QCOMPARE(dataDirectory(), nextToProgram);
+    QCOMPARE(TrustedKeyStore::defaultDirectory(), QDir(nextToProgram).filePath(QStringLiteral("trusted-keys")));
+
+    // An AppImage runs from a read-only mount ($APPDIR): its data goes next to
+    // the .AppImage file ($APPIMAGE) instead.
+    const auto restore = qScopeGuard([] {
+        qunsetenv("APPIMAGE");
+        qunsetenv("APPDIR");
+    });
+    QTemporaryDir downloads;
+    QVERIFY(downloads.isValid());
+    qputenv("APPIMAGE", downloads.filePath(QStringLiteral("ISO-Integrity-Check-x86_64.AppImage")).toUtf8());
+    qputenv("APPDIR", QFileInfo(programFolder).absolutePath().toUtf8());
+    QCOMPARE(dataDirectory(), QDir(downloads.path()).filePath(QStringLiteral("ISO Integrity Check data")));
+
+    // The variables are passed on to whatever an AppImage starts: a program
+    // outside the mount keeps its data next to itself.
+    QTemporaryDir otherMount;
+    QVERIFY(otherMount.isValid());
+    qputenv("APPDIR", otherMount.path().toUtf8());
+    QCOMPARE(dataDirectory(), nextToProgram);
+
+    setDataDirectory(downloads.path());
+    QCOMPARE(dataDirectory(), downloads.path());
+    setDataDirectory({});
+    QCOMPARE(dataDirectory(), nextToProgram);
+    // Asking where it is creates nothing.
+    QVERIFY(!QFileInfo::exists(nextToProgram));
 }
 
 void SignatureTests::listingSignatureIsFoundNextToChecksumFile()

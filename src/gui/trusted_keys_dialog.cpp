@@ -2,10 +2,10 @@
 
 #include "core/builtin_keys.h"
 #include "core/cosign.h"
+#include "gui/file_dialogs.h"
 
 #include <QDateTime>
 #include <QDialogButtonBox>
-#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -155,7 +155,7 @@ int promptToTrustCosignKey(QWidget* parent, TrustedKeyStore& store, const QByteA
 
 QString chooseKeyFile(QWidget* parent, const QString& startDirectory)
 {
-    return QFileDialog::getOpenFileName(
+    return chooseFileToOpen(
         parent,
         QStringLiteral("Choose the publisher's public key"),
         startDirectory,

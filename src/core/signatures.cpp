@@ -1,12 +1,12 @@
 #include "core/signatures.h"
 
 #include "core/builtin_keys.h"
+#include "core/data_directory.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
-#include <QStandardPaths>
 
 #include <stdexcept>
 #include <utility>
@@ -37,8 +37,7 @@ TrustedKeyStore::TrustedKeyStore(QString directory) : directory_(std::move(direc
 
 QString TrustedKeyStore::defaultDirectory()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) +
-           QStringLiteral("/KaroqDave/ISO Integrity Check/trusted-keys");
+    return QDir(dataDirectory()).filePath(QStringLiteral("trusted-keys"));
 }
 
 QString TrustedKeyStore::directory() const

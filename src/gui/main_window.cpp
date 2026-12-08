@@ -5,6 +5,7 @@
 #include "core/cosign.h"
 #include "core/discovery.h"
 #include "core/openpgp.h"
+#include "gui/file_dialogs.h"
 #include "gui/theme.h"
 #include "gui/trusted_keys_dialog.h"
 
@@ -22,7 +23,6 @@
 #include <QEvent>
 #include <QDir>
 #include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
@@ -710,7 +710,7 @@ QWidget* MainWindow::buildFooterWarning()
 
 void MainWindow::browseIsoFile()
 {
-    const QString selected = QFileDialog::getOpenFileName(
+    const QString selected = iso::chooseFileToOpen(
         this,
         QStringLiteral("Choose ISO or disk image"),
         iso::browseStartDirectory(appSettings.lastIsoDir),
@@ -833,7 +833,7 @@ void MainWindow::setIsoFile(const QString& path)
 
 void MainWindow::browseChecksumFile()
 {
-    const QString selected = QFileDialog::getOpenFileName(
+    const QString selected = iso::chooseFileToOpen(
         this,
         QStringLiteral("Choose checksum file"),
         iso::browseStartDirectory(appSettings.lastChecksumDir),

@@ -14,8 +14,9 @@ constexpr qint64 MaxKeyFileSize = 4 * 1024 * 1024;
 constexpr qint64 MaxSignatureFileSize = 256 * 1024;
 
 // The publishers' public keys the user has chosen to trust, one file each in a
-// folder the app and the command-line tool share: OpenPGP keys in binary as
-// <fingerprint>.pgp, cosign keys as <SHA-256 of the key>.pem.
+// folder the app and the command-line tool share, in the data folder next to
+// the program: OpenPGP keys in binary as <fingerprint>.pgp, cosign keys as
+// <SHA-256 of the key>.pem.
 //
 // Trust is the user's decision, made by comparing a key's fingerprint with the
 // one the publisher lists on its website. A key that arrived with the download
@@ -27,7 +28,7 @@ class TrustedKeyStore {
   public:
     explicit TrustedKeyStore(QString directory = defaultDirectory());
 
-    // <generic data location>/KaroqDave/ISO Integrity Check/trusted-keys
+    // <data directory>/trusted-keys (data_directory.h).
     static QString defaultDirectory();
     QString directory() const;
 

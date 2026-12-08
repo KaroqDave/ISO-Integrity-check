@@ -78,6 +78,8 @@ set(ISO_CORE_SOURCES
     src/core/checksum.h
     src/core/cosign.cpp
     src/core/cosign.h
+    src/core/data_directory.cpp
+    src/core/data_directory.h
     src/core/discovery.cpp
     src/core/discovery.h
     src/core/image_signature.cpp
@@ -97,6 +99,8 @@ set(ISO_CORE_SOURCES
 set(ISO_GUI_SOURCES
     src/gui/app_settings.cpp
     src/gui/app_settings.h
+    src/gui/file_dialogs.cpp
+    src/gui/file_dialogs.h
     src/gui/main_window.cpp
     src/gui/main_window.h
     src/gui/theme.cpp
@@ -123,7 +127,8 @@ if(ISO_HAS_OPENSSL)
 endif()
 
 if(WIN32)
-    target_link_libraries(iso-integrity-check PRIVATE bcrypt)
+    # comdlg32: the system's open-file dialog (src/gui/file_dialogs.cpp).
+    target_link_libraries(iso-integrity-check PRIVATE bcrypt comdlg32)
 
     # The Windows version resource is generated so PROJECT_VERSION stays the only
     # place a release is bumped. The icon path is absolute because the generated
@@ -218,7 +223,7 @@ if(ISO_BUILD_TESTS)
     endif()
 
     if(WIN32)
-        target_link_libraries(iso-gui-tests PRIVATE bcrypt)
+        target_link_libraries(iso-gui-tests PRIVATE bcrypt comdlg32)
     endif()
 
     add_test(NAME iso-gui-tests COMMAND iso-gui-tests)

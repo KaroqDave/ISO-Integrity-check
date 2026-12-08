@@ -1,5 +1,7 @@
 #include "gui/app_settings.h"
 
+#include "core/data_directory.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
@@ -8,20 +10,11 @@
 namespace iso {
 namespace {
 
-constexpr auto SettingsOrganization = "KaroqDave";
-constexpr auto SettingsApplication = "ISO Integrity Check";
-
-// Through QSettings::defaultFormat() rather than the organization/application
-// constructor, which always means the native store (the registry, on Windows).
-// The default is the native store too, so nothing changes for the app, but a
-// test can point settings at a temporary INI file instead of the user's own.
+// An INI file in the app's data folder, next to the program, rather than the
+// registry or the user's profile (data_directory.h).
 QSettings openSettings()
 {
-    return QSettings(
-        QSettings::defaultFormat(),
-        QSettings::UserScope,
-        QString::fromLatin1(SettingsOrganization),
-        QString::fromLatin1(SettingsApplication));
+    return QSettings(QDir(dataDirectory()).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat);
 }
 
 } // namespace
