@@ -9,6 +9,8 @@ A cross-platform desktop app for checking ISO file integrity with trusted checks
 
 Pick your ISO, paste the checksum from the vendor's download page, and the app tells you whether the download arrived intact — with a per-character diff when it did not. The hash type defaults to **Auto**, so you do not even need to know which algorithm the vendor used.
 
+If you downloaded the checksum file too, there is nothing to paste: the app finds it next to the ISO. When that file is signed, as Ubuntu's, Debian's and Fedora's are, it checks the signature against the publisher's key. A match then shows the ISO is exactly what the publisher released, not just what the checksum file says.
+
 Built with C++ and Qt 6, with a matching headless CLI for scripting.
 
 ![ISO Integrity Check](docs/screenshot.png)
@@ -36,10 +38,12 @@ See the [full release notes](https://github.com/KaroqDave/ISO-Integrity-check/re
 - **Auto hash type**, selected by default, that identifies the algorithm from the length of the checksum you pasted and computes just that one — as fast as picking the type by hand, without needing to know which the vendor used. SHA512 and BLAKE2b share a length, so for those it checks both in the same read, at the cost of one. With no checksum pasted it computes SHA256 and SHA512 in one read, so one pasted afterwards verifies without a second pass.
 - **Cancellable verification** that runs off the UI thread, with live progress, throughput, and an estimated time remaining for large ISO files.
 - **Smart checksum input**: paste the checksum on its own, the whole line it sits on (`sha256sum` or BSD style), several lines of a SUMS file, or a checksum split into groups — the app keeps just the checksum, for your ISO. It is validated as you type, and mismatches highlight all differing characters in a side-by-side comparison panel below the result.
-- **Import checksum files** in plain, GNU, and BSD styles (`*.sha256`, `*.sha512`, `*.b2`, `*.sha1`, `*.md5`, `*.txt`, `*SUMS`), automatically picking the line that matches the selected ISO. A download your browser saved as `name (1).iso` is still recognised by its contents.
+- **Import checksum files** in plain, GNU, and BSD styles (`*.sha256`, `*.sha512`, `*.b2`, `*.sha1`, `*.md5`, `*.txt`, `*SUMS`, `*CHECKSUM`), automatically picking the line that matches the selected ISO. A download your browser saved as `name (1).iso` is still recognised by its contents.
+- **Finds the checksum file for you**: choose an ISO, and the `SHA256SUMS`, `CHECKSUM` or `<name>.iso.sha256` downloaded next to it fills in its checksum. Only a file that lists the ISO is used. See [Checksum files found next to the ISO](#checksum-files-found-next-to-the-iso).
+- **Checks the publisher's signature** on the checksum file (`SHA256SUMS.gpg`, `SHA256SUMS.sign`, a clearsigned `CHECKSUM`), so a match shows the checksum came from the publisher. It handles OpenPGP signatures with RSA and Ed25519 keys, and has its own code to check them, so GnuPG is not needed. See [Signed Checksum Files](#signed-checksum-files).
 - **No re-reads for answers already known**: digests computed for a file are kept for as long as it is unchanged, so verifying it again, or against a checksum pasted after the run, is instant.
 - **Guards against misleading results**: a file that changes while it is being read (a download still being written) is reported as such rather than as a mismatch, and checksums labelled with an algorithm the app does not support are skipped rather than guessed at.
-- **Drag and drop** an ISO or checksum file straight onto the matching section.
+- **Drag and drop** an ISO or checksum file straight onto the matching section. A signature or a publisher's public key can be dropped too.
 - **SHA256, SHA512, BLAKE2b, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback (and for BLAKE2b on Windows, which CNG lacks). Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
 - **Light, dark, and system themes**, and it remembers your window, theme, last-used folders, and cache preference between runs.
 - **Headless CLI** (`iso-integrity-check-cli`) that shares the same core for scripting and automation.
@@ -148,6 +152,10 @@ The hero image at the top of this file is produced from a real window capture, n
 
 It launches the built app, captures the window, trims the dead space below the footer, and composites it on the padded gradient at 1432x1180, overwriting `docs/screenshot.png`. Run it with nothing selected in the app, and leave the window at its default size — the script stops with an explanation rather than producing a distorted or clipped image if the proportions no longer fit. Pass `-QtBin` if the Qt runtime is not already beside the executable.
 
+### OpenPGP test fixtures
+
+The keys, signatures and clearsigned files in `tests/data/openpgp` come from GnuPG, made by `scripts/generate-openpgp-fixtures.sh`. The script fixes the clock, so the dates the tests check stay put, and checks every signature with gpg before keeping it. It needs regenerating only to add a fixture. Everything under `tests/data` is stored byte for byte (see `.gitattributes`): a changed line ending would break the signatures.
+
 ### Headless CLI
 
 The C++ CLI reuses the same core hashing and parsing logic:
@@ -176,7 +184,19 @@ With `--checksum-file`, when the file lists several ISOs but none under this fil
 
 `--unbuffered` reads past the operating system's file cache rather than through it, so checking a large ISO does not evict the rest of the system's cached data. See [Performance](#performance) for when that is worth it.
 
-Exit codes: `0` = match or hash-only success, `1` = mismatch, `2` = error.
+`--find-checksum` (`-F`) uses the checksum file downloaded next to the ISO, found the same way the app finds it, and prints which one it used. Whenever a checksum file is used, its signature is checked too. The tool looks next to the file for the signature, or `--signature` names it. The keys you trust in the app count, plus any given with `--key` for that run:
+
+```bash
+# Find SHA256SUMS next to the ISO, and check SHA256SUMS.gpg if it is there
+./build/iso-integrity-check-cli --file ./ubuntu-24.04-desktop-amd64.iso --find-checksum
+# For a script: trust this key for the run, and fail unless the signature is good
+./build/iso-integrity-check-cli --file ./ubuntu-24.04-desktop-amd64.iso --find-checksum \
+    --key ./ubuntu-cdimage-key.asc --require-signature
+```
+
+A bad signature stops the run before the ISO is read, since none of the file's checksums can be relied on. A signature from a key you have not trusted is reported with the key's fingerprint and does not fail the run unless `--require-signature` is given. That option also fails when there is no signature at all.
+
+Exit codes: `0` = match or hash-only success, `1` = mismatch, a bad signature on the checksum file, or no good signature with `--require-signature`, `2` = error (including no checksum file found by `--find-checksum`).
 
 On mismatch, the CLI prints `MISMATCH:` and the computed hash. Per-character diff highlighting and position summaries are GUI-only.
 
@@ -257,7 +277,9 @@ The app can import common checksum files such as:
 - `.sha1`
 - `.md5`
 - `.txt`
-- `*SUMS`
+- `*SUMS`, `*sum`
+- `*CHECKSUM` (Fedora's, which is clearsigned)
+- `.DIGESTS`
 
 It supports plain checksum files, GNU-style files, and BSD-style files:
 
@@ -271,11 +293,47 @@ The algorithm tag on a BSD-style line, and the `openssl dgst` form `SHA2-256(exa
 
 If a checksum file contains multiple entries, the app prefers the line matching the selected ISO filename. If no filename matches, it uses the first supported checksum it finds, says so, and after verifying compares the file against every other entry too: a download saved as `ubuntu (1).iso` matches the entry for `ubuntu.iso` and is reported as such. Importing the checksum file before choosing the ISO works the same way — choosing the ISO afterwards picks its entry. Checksum files larger than 1 MB are rejected.
 
+A clearsigned file is read only between its signature markers. Lines outside the signed part are ignored, so nothing unsigned can slip in beside the signed checksums.
+
+### Checksum files found next to the ISO
+
+When you choose an ISO and the expected checksum is empty, the app looks in the ISO's folder for the checksum file downloaded with it. That covers names like `SHA256SUMS`, `sha256sum.txt`, Fedora's `*-CHECKSUM`, `<name>.iso.sha256` and `<name>.iso.DIGESTS`. It fills in the ISO's checksum from that file and says which file and line it used.
+
+A file is used only if it lists the ISO by name, or is named after the ISO and holds a single checksum. Other files that happen to share the folder are never used. When several qualify, a signed one wins over an unsigned one, then the strongest hash wins. Choosing another ISO that the file does not list, or one in another folder, clears the checksum again.
+
+To turn this off, uncheck **Options > Look for checksum files next to the ISO**.
+
+## Signed Checksum Files
+
+A checksum shows the download matches the checksum file. It says nothing about who wrote that file: someone who can replace the ISO on a mirror can often replace `SHA256SUMS` beside it. That is why distributions sign their checksum files. Ubuntu publishes `SHA256SUMS.gpg`, Debian `SHA256SUMS.sign`, and Fedora clearsigns its `CHECKSUM` file. The app checks that signature whenever there is one.
+
+When a checksum file is imported or found, the line under the expected checksum says what its signature shows:
+
+- **Signed by a key you trust** (green): the checksum is the publisher's own. A match then means the ISO is exactly what they released, and the result says so.
+- **Signed by a key you have not added** (blue): the line shows the signing key's fingerprint. If the publisher's website lists the same one, click **Add publisher key...** and choose their public key file.
+- **Not valid** (red): the file was changed after it was signed, or the signature belongs to another file. It is also not valid if it was made after the key expired, or by a key revoked as compromised. **Calculate / Verify** refuses to compare the ISO against that file.
+- **Cannot be checked**: the signature uses something the app does not support (below), or SHA-1, which is no longer safe for signatures.
+- **No signature found**: the checksum shows the download is intact, but not who published it.
+
+Trusting a key is your decision, made once per publisher. Before you trust one, compare its fingerprint with the one the publisher lists on its own website. A key that came with the download proves nothing by itself, since whoever could replace the ISO could replace the key too. The prompt shows the fingerprint, and says whether this is the key that signed the checksum file in front of you.
+
+Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed. Dropping a key file on the window offers to add it too. The app and the CLI share the same keys, stored in `~/.local/share/KaroqDave/ISO Integrity Check/trusted-keys` on Linux and `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check\trusted-keys` on Windows.
+
+Supported: OpenPGP version 4 keys and signatures, which is what GnuPG makes. Keys can be RSA of 2048 bits or more, or Ed25519, including signing subkeys. Signatures can be binary or ASCII-armored, detached (`.gpg`, `.sig`, `.asc` or `.sign` next to the checksum file) or clearsigned.
+
+Not supported, and reported as such rather than guessed at:
+
+- DSA and ECDSA keys, and version 6 keys.
+- signify and minisign signatures.
+- Signatures over the ISO itself, such as Arch Linux's and Tails' `.iso.sig`. Check those with `gpg --verify`.
+
 ## How To Use
 
 1. Click **Browse...** and select an `.iso` file, or drag and drop an ISO onto the ISO file section.
-2. Paste the expected checksum from the vendor's download page — on its own, or the whole line it is on — or click **Import checksum file...** (dragging a checksum file onto the verification input section works too).
+2. If the checksum file is in the same folder, the expected checksum is already filled in. Otherwise paste it from the vendor's download page — on its own, or the whole line it is on — or click **Import checksum file...** (dragging a checksum file onto the verification input section works too).
 3. Click **Calculate / Verify**.
+
+If the checksum file is signed, the line under the expected checksum says by whom. See [Signed Checksum Files](#signed-checksum-files).
 
 The hash type starts on **Auto**, so step 2 does not require knowing whether the vendor published SHA256 or SHA512 — Auto detects it from the checksum you pasted, at no cost over picking the type yourself.
 
