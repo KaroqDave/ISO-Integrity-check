@@ -58,11 +58,27 @@
 #ifndef ISO_APP_VERSION
 #define ISO_APP_VERSION "0.0.0-dev"
 #endif
+#ifndef ISO_BUILD_LABEL
+#define ISO_BUILD_LABEL ""
+#endif
 
 namespace {
 
 constexpr auto AppAuthor = "KaroqDave";
 constexpr auto AppProfileUrl = "https://github.com/KaroqDave";
+
+// Set for preview and nightly builds ("PR 4 preview build 42"), empty for a
+// release. Shown with the version wherever it appears, so a result from a
+// preview is never mistaken for one from a release.
+QString buildLabel()
+{
+    return QString::fromLatin1(ISO_BUILD_LABEL);
+}
+
+QString withBuildLabel(const QString& text)
+{
+    return buildLabel().isEmpty() ? text : QStringLiteral("%1 (%2)").arg(text, buildLabel());
+}
 
 // Sentinel stored as the combo's item data for the "Auto" entry. It never
 // reaches the core, which only knows real algorithm names — MainWindow resolves
@@ -298,7 +314,7 @@ QString entryReference(const iso::ParsedChecksum& entry)
 
 MainWindow::MainWindow(iso::Theme initialTheme, QWidget* parent) : QMainWindow(parent), currentTheme(initialTheme)
 {
-    setWindowTitle(QStringLiteral("ISO Integrity Check"));
+    setWindowTitle(withBuildLabel(QStringLiteral("ISO Integrity Check")));
     setMinimumSize(820, 600);
     setAcceptDrops(true);
     buildUi();
@@ -1493,8 +1509,15 @@ void MainWindow::showAbout()
 {
     QMessageBox aboutBox(this);
     aboutBox.setWindowTitle(QStringLiteral("About ISO Integrity Check"));
-    aboutBox.setText(QStringLiteral("ISO Integrity Check %1").arg(QString::fromLatin1(ISO_APP_VERSION)));
+    aboutBox.setText(
+        withBuildLabel(QStringLiteral("ISO Integrity Check %1").arg(QString::fromLatin1(ISO_APP_VERSION))));
+    const QString previewNote =
+        buildLabel().isEmpty()
+            ? QString()
+            : QStringLiteral("This is a preview build, not a release. Use it for testing, and check a download that "
+                             "matters with a released version as well.\n\n");
     aboutBox.setInformativeText(
+        previewNote +
         QStringLiteral(
             "Created by %1\n\nVerify ISO downloads with SHA256, SHA512, BLAKE2b, SHA1, and MD5 checksums.\n\nSHA1 "
             "and MD5 are legacy options. Prefer SHA256 or SHA512 from an official source.")

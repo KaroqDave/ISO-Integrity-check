@@ -2,6 +2,7 @@
 
 [![Build](https://github.com/KaroqDave/ISO-Integrity-check/actions/workflows/build.yml/badge.svg)](https://github.com/KaroqDave/ISO-Integrity-check/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/KaroqDave/ISO-Integrity-check?label=release)](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest)
+[![Nightly build](https://img.shields.io/badge/nightly-download-6b7280)](https://github.com/KaroqDave/ISO-Integrity-check/releases/tag/nightly)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue)](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -27,6 +28,7 @@ Built with C++ and Qt 6, with a matching headless CLI for scripting.
 - **A download still being written is not called corrupt.** A file that changes while it is read is reported as such, not as a mismatch.
 - **Disk images other than ISOs** — `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and more — can be dropped in, and **Browse...** can pick any file.
 - **Verifiable downloads.** Each release now comes with a `SHA256SUMS` file and build provenance for the Windows zip and the AppImage. See [Verifying your download](#verifying-your-download).
+- **Nightly and preview builds.** The current `main` and each open pull request can be downloaded as pre-releases to try before a release, and name themselves beside the version. See [Download](#download-ready-to-run).
 
 Hash values, and how fast each type is computed, are unchanged.
 
@@ -60,7 +62,13 @@ Hash values are unchanged, and so is everything about how verification behaves. 
 
 ## Download (Ready To Run)
 
-Grab the latest build from the [Releases page](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest):
+| Build | What it is | Download |
+| --- | --- | --- |
+| **Stable** | The latest release. Use this one. | [Latest release](https://github.com/KaroqDave/ISO-Integrity-check/releases/latest) |
+| **Nightly** | The current state of `main`, rebuilt after every change to it. | [Nightly build](https://github.com/KaroqDave/ISO-Integrity-check/releases/tag/nightly) |
+| **Preview** | One per open pull request, to try a change before it is merged. | [Releases](https://github.com/KaroqDave/ISO-Integrity-check/releases), titled "Preview of pull request #N" |
+
+Nightly and preview builds are marked as pre-releases, and the app names them beside its version (for example "nightly build 57") in the title bar, in About and in `iso-integrity-check-cli --version`. They are for testing: check an ISO that matters with a released version as well. Every build is installed the same way:
 
 ### Windows
 
@@ -96,6 +104,8 @@ A checksum published next to the download only proves the file arrived intact. T
 ```bash
 gh attestation verify ISO-Integrity-Check-<version>-x86_64.AppImage --repo KaroqDave/ISO-Integrity-check
 ```
+
+Nightly and preview builds include `SHA256SUMS` as well, but no attestation: only the release workflow signs one.
 
 ## Build From Source
 
@@ -174,6 +184,19 @@ It launches the built app, captures the window, trims the dead space below the f
 ### OpenPGP test fixtures
 
 The keys, signatures and clearsigned files in `tests/data/openpgp` come from GnuPG, made by `scripts/generate-openpgp-fixtures.sh`. The script fixes the clock, so the dates the tests check stay put, and checks every signature with gpg before keeping it. It needs regenerating only to add a fixture. Everything under `tests/data` is stored byte for byte (see `.gitattributes`): a changed line ending would break the signatures.
+
+### Preview and nightly builds
+
+The Build workflow publishes what it builds as a pre-release once every job has passed: a pull request from a branch of this repository as `preview-pr-N`, and each change to `main` as `nightly`. It adds a `SHA256SUMS`, and on a pull request it keeps one comment up to date with the download link. A newer commit's build replaces the pre-release, and the Preview cleanup workflow deletes a pull request's preview when it closes. Pull requests from forks get no preview, because their runs cannot write to the repository.
+
+Those builds show a label such as "PR 4 preview build 42" beside the version. It comes from the `ISO_BUILD_LABEL` environment variable when CMake first configures a build directory, and is display only: the version stays the one in `CMakeLists.txt`. To try it locally, or to clear it from a build directory that has one:
+
+```bash
+ISO_BUILD_LABEL="local test 1" cmake --preset linux
+cmake --preset linux -DISO_BUILD_LABEL=
+```
+
+The label may contain only letters, digits, spaces and `-+.`.
 
 ### Headless CLI
 
