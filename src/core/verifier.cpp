@@ -3,6 +3,7 @@
 #include "core/checksum.h"
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -607,6 +608,8 @@ LPCWSTR cngAlgorithmId(const QString& algorithm)
     if (algorithm == QStringLiteral("MD5")) {
         return BCRYPT_MD5_ALGORITHM;
     }
+    // CNG has no BLAKE2b; it falls back to Qt's, which keeps pace with CNG's
+    // SHA512 and so costs nothing when the two are computed side by side.
     return nullptr;
 }
 
@@ -692,6 +695,11 @@ const EVP_MD* evpAlgorithm(const QString& algorithm)
     if (algorithm == QStringLiteral("MD5")) {
         return EVP_md5();
     }
+#ifndef OPENSSL_NO_BLAKE2
+    if (algorithm == QStringLiteral("BLAKE2b")) {
+        return EVP_blake2b512();
+    }
+#endif
     return nullptr;
 }
 
@@ -980,6 +988,33 @@ QStringList normalizeAlgorithmList(const QStringList& algorithms)
     return unique;
 }
 
+// The file's size and modification time, to tell whether it changed while it
+// was being read. A size change alone is caught by the read itself; this also
+// catches a download manager that preallocates the full size and then fills it
+// in, which would otherwise yield the digest of a half-written file.
+struct FileSnapshot {
+    qint64 size = -1;
+    QDateTime modified;
+
+    static FileSnapshot of(const QString& filePath)
+    {
+        const QFileInfo info(filePath);
+        return {info.size(), info.lastModified()};
+    }
+
+    bool operator==(const FileSnapshot& other) const { return size == other.size && modified == other.modified; }
+};
+
+void throwIfChangedSince(const QString& filePath, const FileSnapshot& before)
+{
+    if (FileSnapshot::of(filePath) == before) {
+        return;
+    }
+    throw std::runtime_error(
+        "The file changed while it was being verified, so the result would describe neither version. If it is "
+        "still downloading, wait for the download to finish and verify again.");
+}
+
 } // namespace
 
 QHash<QString, QString> calculateFileHashes(
@@ -990,10 +1025,12 @@ QHash<QString, QString> calculateFileHashes(
     IoPolicy ioPolicy)
 {
     const QStringList requested = normalizeAlgorithmList(algorithms);
+    const FileSnapshot before = FileSnapshot::of(filePath);
 
+    QHash<QString, QString> hashes;
     try {
         auto source = makeChunkSource(filePath, ioPolicy, cancelToken);
-        return hashInOnePass(*source, requested, true, progressCallback, cancelToken);
+        hashes = hashInOnePass(*source, requested, true, progressCallback, cancelToken);
     } catch (const NativeBackendError&) {
         // Restart the whole pass on Qt hashing, from a fresh source. The
         // listener is told progress rewound, otherwise it keeps comparing
@@ -1003,8 +1040,11 @@ QHash<QString, QString> calculateFileHashes(
         if (progressCallback) {
             progressCallback(0);
         }
-        return hashInOnePass(*source, requested, false, progressCallback, cancelToken);
+        hashes = hashInOnePass(*source, requested, false, progressCallback, cancelToken);
     }
+
+    throwIfChangedSince(filePath, before);
+    return hashes;
 }
 
 QString calculateFileHash(
@@ -1026,91 +1066,110 @@ VerificationResult verifyChecksum(
     ProgressCallback progressCallback,
     CancelToken cancelToken,
     const QStringList& alsoCompute,
-    IoPolicy ioPolicy)
+    IoPolicy ioPolicy,
+    const QStringList& acceptedAlternatives)
 {
+    const auto errorResult = [&algorithm](const QString& message) {
+        VerificationResult result;
+        result.status = VerificationStatus::Error;
+        result.message = message;
+        result.algorithm = algorithm;
+        return result;
+    };
+
     const QFileInfo info(filePath);
     if (filePath.isEmpty()) {
-        return {VerificationStatus::Error, QStringLiteral("Choose an ISO file first."), {}, std::nullopt};
+        return errorResult(QStringLiteral("Choose an ISO file first."));
     }
 
     if (!supportedHashes().contains(algorithm)) {
-        return {
-            VerificationStatus::Error,
-            QStringLiteral("Unsupported hash algorithm: %1").arg(algorithm),
-            {},
-            std::nullopt};
+        return errorResult(QStringLiteral("Unsupported hash algorithm: %1").arg(algorithm));
     }
 
     if (!info.exists()) {
-        return {VerificationStatus::Error, QStringLiteral("The selected file does not exist."), {}, std::nullopt};
+        return errorResult(QStringLiteral("The selected file does not exist."));
     }
 
     if (!info.isFile()) {
-        return {VerificationStatus::Error, QStringLiteral("The selected path is not a file."), {}, std::nullopt};
+        return errorResult(QStringLiteral("The selected path is not a file."));
     }
 
     const auto validationError = validateExpectedChecksum(expectedChecksum, algorithm);
     if (validationError.has_value()) {
-        return {VerificationStatus::Error, *validationError, {}, std::nullopt};
+        return errorResult(*validationError);
     }
 
     const QString normalizedExpected = normalizeChecksum(expectedChecksum);
 
-    QString computedHash;
+    // The algorithms a match may come from, in order of preference. An
+    // alternative with another checksum length could never match.
+    QStringList accepted{algorithm};
+    const qsizetype hexLength = supportedHashes().value(algorithm).hexLength;
+    for (const QString& alternative : acceptedAlternatives) {
+        if (supportedHashes().contains(alternative) && !accepted.contains(alternative) &&
+            supportedHashes().value(alternative).hexLength == hexLength) {
+            accepted.append(alternative);
+        }
+    }
+
     QHash<QString, QString> computedHashes;
     try {
-        QStringList requested{algorithm};
+        QStringList requested = accepted;
         for (const QString& extra : alsoCompute) {
             if (supportedHashes().contains(extra) && !requested.contains(extra)) {
                 requested.append(extra);
             }
         }
-        computedHashes =
-            calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
-        computedHash = computedHashes.value(algorithm);
+        computedHashes = calculateFileHashes(filePath, requested, std::move(progressCallback), cancelToken, ioPolicy);
     } catch (const HashCancelledException&) {
-        return {
-            VerificationStatus::Cancelled,
-            QStringLiteral("Verification cancelled."),
-            {},
-            std::nullopt,
-        };
+        VerificationResult result;
+        result.status = VerificationStatus::Cancelled;
+        result.message = QStringLiteral("Verification cancelled.");
+        result.algorithm = algorithm;
+        return result;
     } catch (const std::exception& error) {
-        return {
-            VerificationStatus::Error,
-            QString::fromUtf8(error.what()),
-            {},
-            std::nullopt,
-        };
+        return errorResult(QString::fromUtf8(error.what()));
     }
+
+    return compareChecksum(normalizedExpected, accepted, computedHashes);
+}
+
+VerificationResult compareChecksum(
+    const QString& expectedChecksum, const QStringList& accepted, const QHash<QString, QString>& computedHashes)
+{
+    const QString normalizedExpected = normalizeChecksum(expectedChecksum);
+
+    VerificationResult result;
+    result.computedHashes = computedHashes;
+    result.algorithm = accepted.value(0);
+    result.computedHash = computedHashes.value(result.algorithm);
 
     if (normalizedExpected.isEmpty()) {
-        return {
-            VerificationStatus::Generated,
-            QStringLiteral("Checksum calculated. Paste or import an official checksum to verify integrity."),
-            computedHash,
-            std::nullopt,
-            computedHashes,
-        };
+        result.status = VerificationStatus::Generated;
+        result.message =
+            QStringLiteral("Checksum calculated. Paste or import an official checksum to verify integrity.");
+        return result;
     }
 
-    if (computedHash == normalizedExpected) {
-        return {
-            VerificationStatus::Match,
-            QStringLiteral("The ISO checksum matches the expected value."),
-            computedHash,
-            true,
-            computedHashes,
-        };
+    for (const QString& candidate : accepted) {
+        if (computedHashes.value(candidate) == normalizedExpected) {
+            result.status = VerificationStatus::Match;
+            result.message = QStringLiteral("The ISO checksum matches the expected value.");
+            result.algorithm = candidate;
+            result.computedHash = computedHashes.value(candidate);
+            result.matches = true;
+            return result;
+        }
     }
 
-    return {
-        VerificationStatus::Mismatch,
-        QStringLiteral("The ISO checksum does not match the expected value."),
-        computedHash,
-        false,
-        computedHashes,
-    };
+    result.status = VerificationStatus::Mismatch;
+    result.message = accepted.size() > 1
+                         ? QStringLiteral("The ISO checksum does not match the expected value. It was checked as "
+                                          "%1, whose checksums are the same length.")
+                               .arg(accepted.join(QStringLiteral(" and ")))
+                         : QStringLiteral("The ISO checksum does not match the expected value.");
+    result.matches = false;
+    return result;
 }
 
 namespace bench {
@@ -1153,6 +1212,45 @@ bool unbufferedIoAvailable(const QString& filePath)
 }
 
 } // namespace bench
+
+QString reconcileWithListing(
+    VerificationResult& result,
+    const ParsedChecksum& selected,
+    const QList<ParsedChecksum>& listing,
+    const QString& listingName,
+    ParsedChecksum* renamedEntry)
+{
+    if (result.status != VerificationStatus::Mismatch || listing.isEmpty()) {
+        return {};
+    }
+
+    const auto other = findEntryMatchingHashes(listing, result.computedHashes);
+    if (!other.has_value()) {
+        return {};
+    }
+
+    const QString listed =
+        other->filename.isEmpty() ? QStringLiteral("an unnamed entry") : QStringLiteral("\"%1\"").arg(other->filename);
+    if (selected.filenameMatched) {
+        return QStringLiteral("Its contents match the entry for %1 on line %2 instead.")
+            .arg(listed)
+            .arg(other->lineNumber);
+    }
+
+    result.status = VerificationStatus::Match;
+    result.matches = true;
+    result.algorithm = other->algorithm;
+    result.computedHash = result.computedHashes.value(other->algorithm);
+    result.message = QStringLiteral("The file matches the entry for %1 on line %2 of %3. It appears to have been "
+                                    "saved under another name.")
+                         .arg(listed)
+                         .arg(other->lineNumber)
+                         .arg(listingName);
+    if (renamedEntry) {
+        *renamedEntry = *other;
+    }
+    return {};
+}
 
 QString formatStatusMessage(VerificationStatus status, const QString& message)
 {

@@ -3,7 +3,10 @@
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QTextStream>
+
+#include <optional>
 
 #ifndef ISO_APP_VERSION
 #define ISO_APP_VERSION "0.0.0-dev"
@@ -21,18 +24,27 @@ struct CliOptions {
     iso::IoPolicy ioPolicy = iso::IoPolicy::Buffered;
 };
 
-// Accepts "SHA256" or "SHA256,SHA512". Order is preserved and duplicates dropped
-// so the first entry stays a predictable default for verification.
+// Accepts "SHA256" or "SHA256,SHA512", in any case and in the spellings other
+// tools use ("sha-256", "blake2b"). Order is preserved and duplicates dropped so
+// the first entry stays a predictable default for verification. Unknown names
+// are kept, upper-cased, so the caller can report them.
 QStringList parseAlgorithmList(const QString& value)
 {
     QStringList algorithms;
     for (const QString& part : value.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
-        const QString name = part.trimmed().toUpper();
+        const QString trimmed = part.trimmed();
+        const QString name = iso::canonicalHashName(trimmed).value_or(trimmed.toUpper());
         if (!name.isEmpty() && !algorithms.contains(name)) {
             algorithms.append(name);
         }
     }
     return algorithms;
+}
+
+QString lineReference(const iso::ParsedChecksum& entry)
+{
+    return entry.filename.isEmpty() ? QStringLiteral("line %1").arg(entry.lineNumber)
+                                    : QStringLiteral("line %1 (%2)").arg(entry.lineNumber).arg(entry.filename);
 }
 
 int exitCodeForStatus(iso::VerificationStatus status)
@@ -71,8 +83,9 @@ CliOptions parseOptions(QCoreApplication& app)
         QStringLiteral("path"));
     QCommandLineOption algorithmOption(
         QStringList{QStringLiteral("a"), QStringLiteral("algorithm")},
-        QStringLiteral("Hash algorithm, or a comma-separated list computed in a single read pass "
-                       "(SHA256, SHA512, SHA1, MD5)."),
+        QStringLiteral("Hash algorithm, or a comma-separated list computed in a single read pass (%1). "
+                       "Without it, the algorithm is taken from the checksum.")
+            .arg(iso::supportedHashNames().join(QStringLiteral(", "))),
         QStringLiteral("names"),
         QStringLiteral("SHA256"));
     QCommandLineOption allOption(
@@ -113,14 +126,15 @@ int main(int argc, char* argv[])
     QCoreApplication::setApplicationVersion(QStringLiteral(ISO_APP_VERSION));
 
     const CliOptions options = parseOptions(app);
+    QTextStream err(stderr);
     if (options.filePath.isEmpty()) {
-        QTextStream(stderr) << "Choose an ISO file with --file.\n";
+        err << "Choose an ISO file with --file.\n";
         return 2;
     }
 
     QStringList algorithms = options.algorithms;
     if (algorithms.isEmpty()) {
-        QTextStream(stderr) << "No hash algorithm was given to --algorithm.\n";
+        err << "No hash algorithm was given to --algorithm.\n";
         return 2;
     }
 
@@ -128,61 +142,116 @@ int main(int argc, char* argv[])
     // extras list, which would quietly drop "SHA51" from --algorithm SHA256,SHA51.
     for (const QString& name : algorithms) {
         if (!iso::supportedHashes().contains(name)) {
-            QTextStream(stderr) << "Unsupported hash algorithm: " << name << ". Supported: "
-                                << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
+            err << "Unsupported hash algorithm: " << name
+                << ". Supported: " << iso::supportedHashNames().join(QStringLiteral(", ")) << ".\n";
             return 2;
         }
     }
 
     QString algorithm = algorithms.first();
     QString expectedChecksum = options.expectedChecksum;
+    QStringList alternatives;
+    // Every entry of an imported checksum file, so a download saved under
+    // another name can still be matched to the entry it was published as.
+    QList<iso::ParsedChecksum> listing;
+    std::optional<iso::ParsedChecksum> parsed;
 
     if (!options.checksumFilePath.isEmpty()) {
         try {
-            const auto parsed = iso::loadChecksumFile(options.checksumFilePath, options.filePath);
-            algorithm = parsed.algorithm;
-            expectedChecksum = parsed.checksum;
-            if (!algorithms.contains(algorithm)) {
-                algorithms.prepend(algorithm);
-            }
+            listing = iso::loadChecksumEntries(options.checksumFilePath);
+            parsed = iso::selectChecksumEntry(listing, options.filePath);
         } catch (const std::exception& error) {
-            QTextStream(stderr) << error.what() << '\n';
+            err << error.what() << '\n';
             return 2;
         }
-    } else if (
-        const auto inferred = iso::algorithmFromChecksumLength(iso::normalizeChecksum(expectedChecksum).size())) {
-        if (algorithms.contains(*inferred)) {
-            // Several algorithms were asked for and one matches the pasted
-            // checksum's length; verify against that one.
-            algorithm = *inferred;
-        } else if (!options.algorithmExplicit) {
-            // Auto-detect the algorithm from a pasted checksum's length when the
-            // user left the default (SHA256) selected.
-            algorithm = *inferred;
-            algorithms = {*inferred};
+        if (!parsed->filenameMatched && listing.size() > 1) {
+            err << "Note: " << QFileInfo(options.checksumFilePath).fileName() << " has no entry for "
+                << QFileInfo(options.filePath).fileName() << ". Comparing against " << lineReference(*parsed)
+                << ", then every other entry.\n"
+                << Qt::flush;
+        }
+    } else if (!expectedChecksum.isEmpty()) {
+        // A whole `sha256sum` line or a grouped checksum is accepted as readily
+        // as a bare one. Anything else is passed through for validation to
+        // report.
+        parsed = iso::extractChecksum(expectedChecksum, options.filePath);
+    }
+
+    if (parsed.has_value()) {
+        expectedChecksum = parsed->checksum;
+        const QStringList readings = QStringList{parsed->algorithm} + parsed->alternatives;
+        if (!options.algorithmExplicit) {
+            // Compute only what the checksum can be: one algorithm, or two when
+            // its length is shared and nothing said which it is.
+            algorithm = parsed->algorithm;
+            alternatives = parsed->alternatives;
+            algorithms = readings;
+        } else if (!options.checksumFilePath.isEmpty()) {
+            // A checksum file names the algorithm to verify; the explicit list
+            // only adds to what is computed alongside it.
+            algorithm = parsed->algorithm;
+            alternatives = parsed->alternatives;
+            for (qsizetype i = readings.size() - 1; i >= 0; --i) {
+                if (!algorithms.contains(readings.at(i))) {
+                    algorithms.prepend(readings.at(i));
+                }
+            }
+        } else {
+            // A pasted checksum is verified against whichever requested
+            // algorithms it could belong to. If none, the first requested one
+            // reports the length mismatch.
+            QStringList requestedReadings;
+            for (const QString& reading : readings) {
+                if (algorithms.contains(reading)) {
+                    requestedReadings.append(reading);
+                }
+            }
+            if (!requestedReadings.isEmpty()) {
+                algorithm = requestedReadings.takeFirst();
+                alternatives = requestedReadings;
+            }
         }
     }
 
-    const QStringList alsoCompute = algorithms.mid(algorithms.indexOf(algorithm) + 1) +
-                                    algorithms.mid(0, algorithms.indexOf(algorithm));
-    const auto result =
-        iso::verifyChecksum(options.filePath, expectedChecksum, algorithm, {}, {}, alsoCompute, options.ioPolicy);
+    QStringList alsoCompute = algorithms;
+    alsoCompute.removeAll(algorithm);
+    auto result = iso::verifyChecksum(
+        options.filePath, expectedChecksum, algorithm, {}, {}, alsoCompute, options.ioPolicy, alternatives);
+
+    // The listing had no entry under this file's name, or its entry did not
+    // match. Either way the contents may still be a published file: one saved
+    // under another name, or the wrong ISO entirely.
+    const QString listingNote =
+        parsed.has_value()
+            ? iso::reconcileWithListing(result, *parsed, listing, QFileInfo(options.checksumFilePath).fileName())
+            : QString{};
 
     QTextStream out(stdout);
-    if (algorithms.size() == 1) {
-        out << "Algorithm: " << algorithm << '\n';
-        if (!result.computedHash.isEmpty()) {
-            out << "Computed: " << result.computedHash << '\n';
+    // An algorithm the user did not ask for was only computed because the
+    // checksum's length left it open. Once one has matched, it is the answer.
+    QStringList shown = algorithms;
+    if (!options.algorithmExplicit && result.status == iso::VerificationStatus::Match) {
+        shown = {result.algorithm};
+    }
+
+    if (shown.size() == 1) {
+        out << "Algorithm: " << shown.first() << '\n';
+        const QString computed = result.computedHashes.value(shown.first());
+        if (!computed.isEmpty()) {
+            out << "Computed: " << computed << '\n';
         }
     } else {
-        for (const QString& name : algorithms) {
+        for (const QString& name : shown) {
             const QString computed = result.computedHashes.value(name);
             if (!computed.isEmpty()) {
                 out << name << ": " << computed << '\n';
             }
         }
         if (!options.hashOnly && !result.computedHash.isEmpty()) {
-            out << "Verified against: " << algorithm << '\n';
+            const QString verifiedAgainst = result.status == iso::VerificationStatus::Match
+                                                ? result.algorithm
+                                                : (QStringList{algorithm} + alternatives).join(QStringLiteral(", "));
+            out << "Verified against: " << verifiedAgainst << '\n';
         }
     }
 
@@ -192,6 +261,9 @@ int main(int argc, char* argv[])
         break;
     case iso::VerificationStatus::Mismatch:
         out << "MISMATCH: " << result.message << '\n';
+        if (!listingNote.isEmpty()) {
+            out << listingNote << '\n';
+        }
         break;
     case iso::VerificationStatus::Generated:
         out << result.message << '\n';
@@ -200,7 +272,7 @@ int main(int argc, char* argv[])
         out << "CANCELLED: " << result.message << '\n';
         break;
     case iso::VerificationStatus::Error:
-        QTextStream(stderr) << result.message << '\n';
+        err << result.message << '\n';
         break;
     }
 
