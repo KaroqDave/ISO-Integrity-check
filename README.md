@@ -29,6 +29,7 @@ Built with C++ and Qt 6, with a matching headless CLI for scripting.
 - **No re-reads for answers already known.** Verifying an unchanged file again, or against a checksum pasted after the run, is answered from the digests already computed.
 - **A download still being written is not called corrupt.** A file that changes while it is read is reported as such, not as a mismatch.
 - **Disk images other than ISOs** — `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and more — can be dropped in, and **Browse...** can pick any file.
+- **Nothing is saved outside the app's folder.** Settings, which 1.4.0 kept in the registry on Windows and in `~/.config` on Linux, are now kept with the keys you trust in an `ISO Integrity Check data` folder next to the program, or next to the `.AppImage`. Deleting the app's folder removes every trace of it. Settings from 1.4.0 are not carried over. See [Where the app keeps its data](#where-the-app-keeps-its-data).
 - **Verifiable downloads.** Each release now comes with a `SHA256SUMS` file and build provenance for the Windows zip and the AppImage. See [Verifying your download](#verifying-your-download).
 - **Nightly and preview builds.** The current `main` and each open pull request can be downloaded as pre-releases to try before a release, and name themselves beside the version. See [Download](#download-ready-to-run).
 
@@ -62,6 +63,7 @@ Hash values are unchanged, and so is everything about how verification behaves. 
 - **SHA256, SHA512, BLAKE2b, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback (and for BLAKE2b on Windows, which CNG lacks). Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
 - **Light, dark, and system themes**, and it remembers your window, theme, last-used folders, and cache preference between runs.
 - **Headless CLI** (`iso-integrity-check-cli`) that shares the same core for scripting and automation.
+- **Leaves nothing behind**: settings and trusted keys are kept in a folder next to the program, never in the registry or your user profile, so deleting the app's folder removes it completely. See [Where the app keeps its data](#where-the-app-keeps-its-data).
 - **Cross-platform**: native Windows build and a portable Linux AppImage.
 
 ## Download (Ready To Run)
@@ -77,7 +79,7 @@ Nightly and preview builds are marked as pre-releases, and the app names them be
 ### Windows
 
 1. Download `ISO-Integrity-Check-<version>.zip`.
-2. Extract it anywhere.
+2. Extract it to a folder you can write to, such as your Documents folder. The app keeps its settings in a folder beside the executable, so a folder like `C:\Program Files`, which needs administrator rights to write to, means they are not saved. See [Where the app keeps its data](#where-the-app-keeps-its-data).
 3. Run `iso-integrity-check.exe`.
 
 Keep the DLLs and plugin folders next to the executable. If Windows reports missing runtime DLLs, install the latest [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
@@ -91,6 +93,8 @@ Keep the DLLs and plugin folders next to the executable. If Windows reports miss
 chmod +x ISO-Integrity-Check-*-x86_64.AppImage
 ./ISO-Integrity-Check-*-x86_64.AppImage
 ```
+
+The app keeps its settings in an `ISO Integrity Check data` folder beside the `.AppImage` file, so give it a folder of its own if you would rather not have that folder in, say, Downloads. See [Where the app keeps its data](#where-the-app-keeps-its-data).
 
 The AppImage works on Ubuntu 22.04+, Fedora, Arch, and other recent x86_64 distros. On systems without FUSE2 (some Ubuntu 24.04+ setups), install `libfuse2` or extract and run manually:
 
@@ -110,6 +114,27 @@ gh attestation verify ISO-Integrity-Check-<version>-x86_64.AppImage --repo Karoq
 ```
 
 Nightly and preview builds include `SHA256SUMS` as well, but no attestation: only the release workflow signs one.
+
+### Where the app keeps its data
+
+The app writes nothing outside its own folder. Its settings and the keys you trust are kept in a folder named `ISO Integrity Check data`, made next to the program the first time there is something to save: next to `iso-integrity-check.exe` on Windows, and next to the `.AppImage` file on Linux. Nothing goes in the registry or in your user profile, so deleting the app's folder removes every trace of it, and copying it, to a USB stick for example, takes your settings and keys along.
+
+| In `ISO Integrity Check data` | What it holds |
+| --- | --- |
+| `settings.ini` | The window's size and position, the theme, the last-used folders and the cache option |
+| `trusted-keys/` | The signing keys you added, one file each, and `disabled-built-in-keys.txt`, the [built-in keys](#built-in-publisher-keys) you switched off |
+| `QtProject.conf` (Linux only) | The file dialog's recent folders and view |
+
+The CLI uses the data folder next to it, so the app and the CLI share their keys when they are in the same folder, as they are in the Windows download.
+
+The folder has to be one the app can write to. Where it cannot, for example under `C:\Program Files`, the app still checks ISOs, but does not keep its settings, and adding a key fails with an error.
+
+Earlier versions kept their data elsewhere, and this one does not read it, since reading the registry would write to it again. To remove what they left behind:
+
+- **Windows:** the registry key `HKEY_CURRENT_USER\Software\KaroqDave\ISO Integrity Check` (settings), and the folder `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check` (keys added with a nightly or preview build of 1.5.0). `HKEY_CURRENT_USER\Software\QtProject` holds the file dialog's history of every program built with Qt, this one included.
+- **Linux:** `~/.config/KaroqDave/ISO Integrity Check.conf`, `~/.local/share/KaroqDave/ISO Integrity Check` and `~/.config/QtProject.conf`, which other Qt programs share.
+
+Some things are recorded by the system rather than the app, as for any program: Windows remembers the folders chosen in its open-file dialog, and on Linux the AppImage is mounted under `/tmp` while it runs.
 
 ## Build From Source
 
@@ -397,7 +422,7 @@ The line applies to the checksum as it was read from the file. Type or paste ano
 
 For Ubuntu, Debian, Fedora, Linux Mint, Arch Linux, CachyOS and Bazzite there is nothing to do: their keys are [built in](#built-in-publisher-keys). For any other publisher, trusting its key is your decision, made once. Before you trust one, compare its fingerprint with the one the publisher lists on its own website. A key that came with the download proves nothing by itself, since whoever could replace the ISO could replace the key too. The prompt shows the fingerprint, and says whether this is the key that signed the checksum file in front of you.
 
-Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed, and the built-in ones switched off. Dropping a key file on the window offers to add it too. The same list holds the cosign keys [signed ISOs](#signed-isos) are checked with. The app and the CLI share the same keys, stored in `~/.local/share/KaroqDave/ISO Integrity Check/trusted-keys` on Linux and `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check\trusted-keys` on Windows.
+Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed, and the built-in ones switched off. Dropping a key file on the window offers to add it too. The same list holds the cosign keys [signed ISOs](#signed-isos) are checked with. The app and the CLI share the same keys, kept in the `trusted-keys` folder of the [app's data folder](#where-the-app-keeps-its-data).
 
 Supported: OpenPGP version 4 keys and signatures, which is what GnuPG makes. Keys can be RSA of 2048 bits or more, or Ed25519, including signing subkeys. Signatures can be binary or ASCII-armored, detached (`.gpg`, `.sig`, `.asc` or `.sign` next to the checksum file) or clearsigned.
 
