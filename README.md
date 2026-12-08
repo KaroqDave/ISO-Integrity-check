@@ -9,7 +9,7 @@ A cross-platform desktop app for checking ISO file integrity with trusted checks
 
 Pick your ISO, paste the checksum from the vendor's download page, and the app tells you whether the download arrived intact — with a per-character diff when it did not. The hash type defaults to **Auto**, so you do not even need to know which algorithm the vendor used.
 
-If you downloaded the checksum file too, there is nothing to paste: the app finds it next to the ISO. When that file is signed, as Ubuntu's, Debian's and Fedora's are, it checks the signature against the publisher's key. A match then shows the ISO is exactly what the publisher released, not just what the checksum file says.
+If you downloaded the checksum file too, there is nothing to paste: the app finds it next to the ISO. When that file is signed, as Ubuntu's, Debian's and Fedora's are, it checks the signature against the publisher's key. A match then shows the ISO is exactly what the publisher released, not just what the checksum file says. When the ISO itself is signed, as CachyOS's and Bazzite's are with a `.iso.sig` beside it, that signature is checked too, in the same read.
 
 Built with C++ and Qt 6, with a matching headless CLI for scripting.
 
@@ -18,6 +18,7 @@ Built with C++ and Qt 6, with a matching headless CLI for scripting.
 ## What's New in 1.5.0
 
 - **Signed checksum files are checked.** Ubuntu's `SHA256SUMS.gpg`, Debian's `SHA256SUMS.sign` and Fedora's clearsigned `CHECKSUM` are checked against the publisher's key, so a match shows the ISO is what the publisher released, not just what the checksum file beside it says. OpenPGP signatures with RSA and Ed25519 keys are checked by the app's own code; GnuPG is not needed. See [Signed Checksum Files](#signed-checksum-files).
+- **Signatures over the ISO itself are checked.** The `<name>.iso.sig` that Arch Linux, CachyOS and Tails publish with OpenPGP, and that Bazzite publishes with cosign, is found next to the ISO and checked in the same read as its checksum, so it costs no second pass. A good signature from a key you trust settles it, with or without a checksum. See [Signed ISOs](#signed-isos).
 - **The checksum file is found for you.** Choose an ISO, and the `SHA256SUMS`, `CHECKSUM` or `<name>.iso.sha256` downloaded next to it fills in its checksum. See [Checksum files found next to the ISO](#checksum-files-found-next-to-the-iso).
 - **BLAKE2b is supported, and SHA3 is no longer mistaken for SHA256.** BLAKE2b shares its length with SHA512, and SHA3-256 with SHA256, so 1.4.0 checked Arch Linux's `b2sums.txt` as SHA512 and reported a mismatch for a perfectly good download. BLAKE2b is now computed, and labels, section headers and the checksum file's name say which algorithm a checksum is. A checksum of a type the app still cannot compute, such as SHA3-256, is reported by name, with a pointer to the SHA256 or SHA512 one instead.
 - **More checksum files import.** The `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, Gentoo's `.DIGESTS`, and `openssl dgst` output, alongside `SHA256SUMS` and the rest. Where a file lists several checksums for the ISO, SHA256 or SHA512 is used ahead of SHA1 and MD5.
@@ -49,10 +50,11 @@ Hash values are unchanged, and so is everything about how verification behaves. 
 - **Import checksum files** in plain, GNU, BSD, and `openssl dgst` styles: `SHA256SUMS`, `*.sha256`, `*.sha512`, `*.sha1`, `*.md5`, `*.b2`, `*.txt`, the `CHECKSUM` files of Fedora, Rocky Linux, AlmaLinux, CentOS Stream and FreeBSD, and `.DIGESTS` files. The line for the selected ISO is picked automatically, even if you import before choosing the ISO. When the file has no line for it you are warned, and a download your browser saved as `name (1).iso` is still recognised by its contents.
 - **Finds the checksum file for you**: choose an ISO, and the `SHA256SUMS`, `CHECKSUM` or `<name>.iso.sha256` downloaded next to it fills in its checksum. Only a file that lists the ISO is used. See [Checksum files found next to the ISO](#checksum-files-found-next-to-the-iso).
 - **Checks the publisher's signature** on the checksum file (`SHA256SUMS.gpg`, `SHA256SUMS.sign`, a clearsigned `CHECKSUM`), so a match shows the checksum came from the publisher. It handles OpenPGP signatures with RSA and Ed25519 keys, and has its own code to check them, so GnuPG is not needed. See [Signed Checksum Files](#signed-checksum-files).
+- **Checks the signature over the ISO itself** (`<name>.iso.sig`), made with OpenPGP like Arch Linux's, CachyOS's and Tails', or with cosign like Bazzite's, in the same read as the checksum. See [Signed ISOs](#signed-isos).
 - **No re-reads for answers already known**: digests computed for a file are kept for as long as it is unchanged, so verifying it again, or against a checksum pasted after the run, is instant.
 - **Guards against misleading results**: a file that changes while it is being read (a download still being written) is reported as such rather than as a mismatch, and a checksum labelled with an algorithm the app cannot compute, such as SHA3-256 with the length of SHA256, is reported by name rather than failing as a bogus mismatch.
 - **ISO and other disk images**: `.iso`, `.img`, `.img.xz`, `.qcow2`, `.vmdk`, `.wim`, `.dmg` and other image and archive formats can be dropped in, and any file at all can be picked with **Browse...**.
-- **Drag and drop** an image or checksum file straight onto the matching section. A signature or a publisher's public key can be dropped too.
+- **Drag and drop** an image or checksum file straight onto the matching section. A signature, of a checksum file or of the ISO, or a publisher's public key can be dropped too.
 - **SHA256, SHA512, BLAKE2b, SHA1, and MD5**, with native hashing via Windows CNG (BCrypt), OpenSSL when available on Linux/Unix, and Qt's `QCryptographicHash` as a fallback (and for BLAKE2b on Windows, which CNG lacks). Asking for more than one reads the file once and computes the digests side by side, so the cost is the slowest algorithm rather than the total.
 - **Light, dark, and system themes**, and it remembers your window, theme, last-used folders, and cache preference between runs.
 - **Headless CLI** (`iso-integrity-check-cli`) that shares the same core for scripting and automation.
@@ -171,9 +173,9 @@ The hero image at the top of this file is produced from a real window capture, n
 
 It launches the built app, captures the window, trims the dead space below the footer, and composites it on the padded gradient at 1432x1180, overwriting `docs/screenshot.png`. Run it with nothing selected in the app, and leave the window at its default size — the script stops with an explanation rather than producing a distorted or clipped image if the proportions no longer fit. Pass `-QtBin` if the Qt runtime is not already beside the executable.
 
-### OpenPGP test fixtures
+### Signature test fixtures
 
-The keys, signatures and clearsigned files in `tests/data/openpgp` come from GnuPG, made by `scripts/generate-openpgp-fixtures.sh`. The script fixes the clock, so the dates the tests check stay put, and checks every signature with gpg before keeping it. It needs regenerating only to add a fixture. Everything under `tests/data` is stored byte for byte (see `.gitattributes`): a changed line ending would break the signatures.
+The keys, signatures and clearsigned files in `tests/data/openpgp` come from GnuPG, made by `scripts/generate-openpgp-fixtures.sh`. Those in `tests/data/image-signatures`, signatures over a small test image with OpenPGP and cosign keys, come from `scripts/generate-image-signature-fixtures.sh`, which uses GnuPG and OpenSSL (OpenSSL makes the same signature `cosign sign-blob --key` does, so cosign is not needed). Both scripts fix the clock, so the dates the tests check stay put, and check every signature with gpg or openssl before keeping it. They need running again only to add a fixture. Everything under `tests/data` is stored byte for byte (see `.gitattributes`): a changed line ending would break the signatures.
 
 ### Headless CLI
 
@@ -215,7 +217,16 @@ When `--checksum-file` has no line naming the `--file` ISO (a renamed download, 
 
 A bad signature stops the run before the ISO is read, since none of the file's checksums can be relied on. A signature from a key you have not trusted is reported with the key's fingerprint and does not fail the run unless `--require-signature` is given. That option also fails when there is no signature at all.
 
-Exit codes: `0` = match or hash-only success, `1` = mismatch, a bad signature on the checksum file, or no good signature with `--require-signature`, `2` = error (including no checksum file found by `--find-checksum`).
+A signature over the ISO itself, `<name>.iso.sig` (or `.asc`, `.gpg`, `.sign`) next to it, is checked in the same read as the checksum, with or without a checksum to compare. `--image-signature` names one kept elsewhere, and `--no-image-signature` skips it. `--key` takes a cosign public key (`cosign.pub`) as well as OpenPGP keys. `--require-signature` is met by a good signature on either the checksum file or the ISO:
+
+```bash
+# An OpenPGP-signed ISO (CachyOS, Arch Linux): check cachyos.iso.sig with the publisher's key
+./build/iso-integrity-check-cli --file ./cachyos.iso --key ./cachyos-key.asc --require-signature
+# A cosign-signed ISO (Bazzite): check bazzite.iso.sig with its cosign.pub, and the checksum file too
+./build/iso-integrity-check-cli --file ./bazzite.iso --find-checksum --key ./cosign.pub
+```
+
+Exit codes: `0` = match or hash-only success, `1` = mismatch, a bad signature on the checksum file or on the ISO, or no good signature with `--require-signature`, `2` = error (including no checksum file found by `--find-checksum`).
 
 On mismatch, the CLI prints `MISMATCH:` and the computed hash. Per-character diff highlighting and position summaries are GUI-only.
 
@@ -327,7 +338,7 @@ When you choose an ISO and the expected checksum is empty, the app looks in the 
 
 A file is used only if it lists the ISO by name, or is named after the ISO and holds a single checksum. Other files that happen to share the folder are never used, and nor is one that lists the ISO only under an algorithm the app cannot compute. When several qualify, a signed one wins over an unsigned one, then the strongest hash wins. Choosing another ISO that the file does not list, or one in another folder, clears the checksum again.
 
-To turn this off, uncheck **Options > Look for checksum files next to the ISO**.
+To turn this off, uncheck **Options > Look for checksum files and signatures next to the ISO**. That also stops the app looking for a [signature over the ISO](#signed-isos).
 
 ## Signed Checksum Files
 
@@ -345,15 +356,28 @@ The line applies to the checksum as it was read from the file. Type or paste ano
 
 Trusting a key is your decision, made once per publisher. Before you trust one, compare its fingerprint with the one the publisher lists on its own website. A key that came with the download proves nothing by itself, since whoever could replace the ISO could replace the key too. The prompt shows the fingerprint, and says whether this is the key that signed the checksum file in front of you.
 
-Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed. Dropping a key file on the window offers to add it too. The app and the CLI share the same keys, stored in `~/.local/share/KaroqDave/ISO Integrity Check/trusted-keys` on Linux and `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check\trusted-keys` on Windows.
+Trusted keys are listed under **Options > Trusted signing keys...**, where they can be added and removed. Dropping a key file on the window offers to add it too. The same list holds the cosign keys [signed ISOs](#signed-isos) are checked with. The app and the CLI share the same keys, stored in `~/.local/share/KaroqDave/ISO Integrity Check/trusted-keys` on Linux and `%LOCALAPPDATA%\KaroqDave\ISO Integrity Check\trusted-keys` on Windows.
 
 Supported: OpenPGP version 4 keys and signatures, which is what GnuPG makes. Keys can be RSA of 2048 bits or more, or Ed25519, including signing subkeys. Signatures can be binary or ASCII-armored, detached (`.gpg`, `.sig`, `.asc` or `.sign` next to the checksum file) or clearsigned.
 
 Not supported, and reported as such rather than guessed at:
 
-- DSA and ECDSA keys, and version 6 keys.
+- DSA and ECDSA OpenPGP keys, and version 6 keys.
 - signify and minisign signatures.
-- Signatures over the ISO itself, such as Arch Linux's and Tails' `.iso.sig`. Check those with `gpg --verify`.
+
+### Signed ISOs
+
+Some publishers sign the ISO itself rather than a checksum file: `<name>.iso.sig` next to the ISO. Arch Linux, CachyOS and Tails make it with OpenPGP. Bazzite makes it with [cosign](https://docs.sigstore.dev/cosign/), using a key pair whose public half, `cosign.pub`, is in its GitHub repository.
+
+Checking a signature like this needs a digest of the whole ISO, so the app makes it in the same read as the checksum: the signature costs no second pass over the file. When you choose an ISO, the line under it says whether a signature was found, and which of your keys should have made it. After **Calculate / Verify** it says what the signature shows, the same way as for a [signed checksum file](#signed-checksum-files):
+
+- **Good signature from a key you trust** (green): the ISO is the publisher's own. With no checksum to compare, that alone is reported as a match.
+- **Not a key you have added** (blue): add the publisher's key with **Add publisher key...** beside it. The digests are kept, so the answer comes without reading the ISO again.
+- **Not valid** (red): the ISO is not the file that was signed. The result is a failure even when the ISO matches a checksum, since the two then disagree.
+
+For OpenPGP, compare the key's fingerprint with the one the publisher lists, as for checksum files. A cosign key has no name or published fingerprint: trust the `cosign.pub` the publisher links to from its own website or repository, not one that came with the download. The app identifies a cosign key by the SHA-256 of its contents, shown when you add it.
+
+A cosign signature does not say which key made it. When none of your cosign keys matches, the ISO may have been changed, or signed with a key you have not added, and the app cannot tell which, so it reports the signature as not confirmed rather than as invalid. Also not checked: keyless cosign signatures, which come with a certificate (`.pem`) next to them and need Sigstore's online services (use `cosign verify-blob`), and OpenPGP signatures made in text mode, which are for text files.
 
 ## How To Use
 
@@ -361,7 +385,7 @@ Not supported, and reported as such rather than guessed at:
 2. If the checksum file is in the same folder, the expected checksum is already filled in. Otherwise paste it from the vendor's download page, or click **Import checksum file...** (dragging a checksum file onto the verification input section works too). A whole line copied from a checksum list is fine; the checksum is taken out of it.
 3. Click **Calculate / Verify**.
 
-If the checksum file is signed, the line under the expected checksum says by whom. See [Signed Checksum Files](#signed-checksum-files).
+If the checksum file is signed, the line under the expected checksum says by whom. See [Signed Checksum Files](#signed-checksum-files). If the ISO itself is signed, the line under the ISO file says so, and **Calculate / Verify** checks it too. See [Signed ISOs](#signed-isos).
 
 The hash type starts on **Auto**, so step 2 does not require knowing whether the vendor published SHA256 or SHA512 — Auto detects it from the checksum you pasted, at no cost over picking the type yourself.
 
