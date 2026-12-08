@@ -98,7 +98,7 @@ jobs:
 
       - name: Build and test
         run: |
-          cmake --build build --config Release --target iso-integrity-check iso-integrity-check-cli iso-core-tests
+          cmake --build build --config Release --target iso-integrity-check iso-integrity-check-cli iso-core-tests iso-gui-tests
           ctest --test-dir build -C Release --output-on-failure
 
       - name: Build standalone bundle
@@ -146,7 +146,7 @@ jobs:
 
       - name: Build and test
         run: |
-          cmake --build build-linux --target iso-integrity-check iso-integrity-check-cli iso-core-tests
+          cmake --build build-linux --target iso-integrity-check iso-integrity-check-cli iso-core-tests iso-gui-tests
           ctest --test-dir build-linux --output-on-failure
 
       - name: Build AppImage

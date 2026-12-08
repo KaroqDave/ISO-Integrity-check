@@ -11,11 +11,24 @@ namespace {
 constexpr auto SettingsOrganization = "KaroqDave";
 constexpr auto SettingsApplication = "ISO Integrity Check";
 
+// Through QSettings::defaultFormat() rather than the organization/application
+// constructor, which always means the native store (the registry, on Windows).
+// The default is the native store too, so nothing changes for the app, but a
+// test can point settings at a temporary INI file instead of the user's own.
+QSettings openSettings()
+{
+    return QSettings(
+        QSettings::defaultFormat(),
+        QSettings::UserScope,
+        QString::fromLatin1(SettingsOrganization),
+        QString::fromLatin1(SettingsApplication));
+}
+
 } // namespace
 
 AppSettings loadAppSettings()
 {
-    QSettings settings(QString::fromLatin1(SettingsOrganization), QString::fromLatin1(SettingsApplication));
+    QSettings settings = openSettings();
     AppSettings result;
     if (settings.contains(QStringLiteral("theme"))) {
         result.theme = themeFromSettings(settings.value(QStringLiteral("theme")).toInt());
@@ -31,7 +44,7 @@ AppSettings loadAppSettings()
 
 void saveAppSettings(const AppSettings& settings)
 {
-    QSettings store(QString::fromLatin1(SettingsOrganization), QString::fromLatin1(SettingsApplication));
+    QSettings store = openSettings();
     store.setValue(QStringLiteral("theme"), themeToSettings(settings.theme));
     store.setValue(QStringLiteral("geometry"), settings.geometry);
     store.setValue(QStringLiteral("lastIsoDir"), settings.lastIsoDir);

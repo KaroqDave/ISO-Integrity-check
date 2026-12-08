@@ -25,7 +25,8 @@ void VerificationController::start(
     qint64 fileSize,
     quint64 jobToken,
     const QStringList& alsoCompute,
-    iso::IoPolicy ioPolicy)
+    iso::IoPolicy ioPolicy,
+    const QStringList& acceptedAlternatives)
 {
     if (running_) {
         return;
@@ -41,6 +42,7 @@ void VerificationController::start(
                                     algorithm,
                                     alsoCompute,
                                     ioPolicy,
+                                    acceptedAlternatives,
                                     jobToken,
                                     fileSize,
                                     cancelToken = activeCancelToken_]() {
@@ -75,7 +77,14 @@ void VerificationController::start(
                 };
 
             result = iso::verifyChecksum(
-                filePath, expectedChecksum, algorithm, std::move(progressCallback), cancelToken, alsoCompute, ioPolicy);
+                filePath,
+                expectedChecksum,
+                algorithm,
+                std::move(progressCallback),
+                cancelToken,
+                alsoCompute,
+                ioPolicy,
+                acceptedAlternatives);
         } catch (const std::exception& error) {
             result = {iso::VerificationStatus::Error, QString::fromUtf8(error.what()), {}, std::nullopt};
         }

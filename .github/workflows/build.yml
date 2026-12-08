@@ -33,7 +33,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
 
       - name: Build
-        run: cmake --build build --config Release --target iso-integrity-check iso-integrity-check-cli iso-core-tests
+        run: cmake --build build --config Release --target iso-integrity-check iso-integrity-check-cli iso-core-tests iso-gui-tests
 
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
@@ -81,7 +81,7 @@ jobs:
         run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
 
       - name: Build
-        run: cmake --build build-linux --target iso-integrity-check iso-integrity-check-cli iso-core-tests
+        run: cmake --build build-linux --target iso-integrity-check iso-integrity-check-cli iso-core-tests iso-gui-tests
 
       - name: Test
         run: ctest --test-dir build-linux --output-on-failure
@@ -153,7 +153,9 @@ jobs:
           TSAN_OPTIONS: halt_on_error=1
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: ctest --test-dir build-sanitizer --output-on-failure
+        # The window tests are left out: Qt's own libraries are not built with
+        # the sanitizers, which then report their internals.
+        run: ctest --test-dir build-sanitizer --output-on-failure -R iso-core-tests
 
   # Checks every source file against .clang-format. The version is pinned
   # because clang-format's output differs between releases.

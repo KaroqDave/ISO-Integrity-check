@@ -66,10 +66,10 @@ set(ISO_CORE_SOURCES
     src/core/verifier.h
 )
 
+# Everything of the GUI but its main(), so the window tests can link it too.
 set(ISO_GUI_SOURCES
     src/gui/app_settings.cpp
     src/gui/app_settings.h
-    src/gui/main.cpp
     src/gui/main_window.cpp
     src/gui/main_window.h
     src/gui/theme.cpp
@@ -80,9 +80,9 @@ set(ISO_GUI_SOURCES
 )
 
 if(WIN32)
-    add_executable(iso-integrity-check WIN32 ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES})
+    add_executable(iso-integrity-check WIN32 ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES} src/gui/main.cpp)
 else()
-    add_executable(iso-integrity-check ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES})
+    add_executable(iso-integrity-check ${ISO_CORE_SOURCES} ${ISO_GUI_SOURCES} src/gui/main.cpp)
 endif()
 
 target_include_directories(iso-integrity-check PRIVATE src)
@@ -166,6 +166,32 @@ if(ISO_BUILD_TESTS)
     if(WIN32)
         set_tests_properties(iso-core-tests PROPERTIES
             ENVIRONMENT "PATH=${QT_INSTALL_PREFIX}/bin;$ENV{PATH}")
+    endif()
+
+    # The main window on Qt's offscreen platform: no display is needed, and the
+    # test keeps its settings in a temporary directory rather than the user's.
+    add_executable(iso-gui-tests
+        ${ISO_CORE_SOURCES}
+        ${ISO_GUI_SOURCES}
+        tests/test_gui.cpp
+    )
+    target_include_directories(iso-gui-tests PRIVATE src)
+    target_link_libraries(iso-gui-tests PRIVATE Qt6::Core Qt6::Widgets Qt6::Test)
+    target_compile_definitions(iso-gui-tests PRIVATE ISO_APP_VERSION="${PROJECT_VERSION}")
+    if(ISO_HAS_OPENSSL)
+        target_link_libraries(iso-gui-tests PRIVATE OpenSSL::Crypto)
+        target_compile_definitions(iso-gui-tests PRIVATE ISO_HAS_OPENSSL)
+    endif()
+
+    if(WIN32)
+        target_link_libraries(iso-gui-tests PRIVATE bcrypt)
+    endif()
+
+    add_test(NAME iso-gui-tests COMMAND iso-gui-tests)
+    set_tests_properties(iso-gui-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        set_tests_properties(iso-gui-tests PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;PATH=${QT_INSTALL_PREFIX}/bin;$ENV{PATH}")
     endif()
 endif()
 
