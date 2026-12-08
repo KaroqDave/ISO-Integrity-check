@@ -48,7 +48,8 @@ int main(int argc, char* argv[])
     iso::applyTheme(app, settings.theme);
 
     MainWindow window(settings.theme);
-    const LaunchOptions launchOptions = parseLaunchOptions(app.arguments());
+    // The first argument is the program itself.
+    const LaunchOptions launchOptions = parseLaunchOptions(app.arguments().mid(1));
     if (!launchOptions.paths.isEmpty()) {
         window.handleLaunchArgs(launchOptions.paths, launchOptions.autoVerify);
     }
