@@ -14,7 +14,12 @@ If you downloaded the checksum file too, there is nothing to paste: the app find
 
 Built with C++ and Qt 6, with a matching headless CLI for scripting.
 
-![ISO Integrity Check](docs/screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/app-dark.png">
+  <img src="docs/images/app-light.png" alt="ISO Integrity Check with an Ubuntu ISO chosen, its checksum taken from the SHA256SUMS next to it, and that file's signature confirmed by Ubuntu's key, built into the app." width="960">
+</picture>
+
+An Ubuntu download, its checksum found in the `SHA256SUMS` beside it, and that file's signature confirmed by the key built into the app, ready to verify.
 
 ## What's New in 1.5.0
 
@@ -200,15 +205,15 @@ clangd resolves Qt and MSVC headers from a `compile_commands.json` file. On Linu
 
 It writes `compile_commands.json` to the repo root; reload the editor window afterwards.
 
-### Regenerating the README screenshot
+### Regenerating the README screenshots
 
-The hero image at the top of this file is produced from a real window capture, not composed by hand:
+The screenshots at the top of this file are the real window, rendered by the window tests on Qt's offscreen platform:
 
-```powershell
-./scripts/capture-screenshot.ps1
+```bash
+ISO_GUI_SNAPSHOTS=docs/images ./build/iso-gui-tests rendersTheMainWindow
 ```
 
-It launches the built app, captures the window, trims the dead space below the footer, and composites it on the padded gradient at 1432x1180, overwriting `docs/screenshot.png`. Run it with nothing selected in the app, and leave the window at its default size — the script stops with an explanation rather than producing a distorted or clipped image if the proportions no longer fit. Pass `-QtBin` if the Qt runtime is not already beside the executable.
+That writes `docs/images/app-light.png` and `app-dark.png` with first-run settings. The window shows Ubuntu 26.04.1's real `SHA256SUMS` and signature from `tests/data/builtin-keys`, found next to a stand-in ISO in a temporary `Downloads` folder, and is made tall enough to show everything without scrolling. Render them on Linux with the Inter font installed (`fonts-inter` on Debian and Ubuntu), which the app uses where Segoe UI is missing. Review both, and regenerate them whenever the main window changes.
 
 ### Signature test fixtures
 

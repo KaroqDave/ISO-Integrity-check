@@ -11,6 +11,7 @@
 #include "gui/app_settings.h"
 #include "gui/file_dialogs.h"
 #include "gui/main_window.h"
+#include "gui/theme.h"
 #include "gui/trusted_keys_dialog.h"
 
 #include <QAbstractButton>
@@ -26,6 +27,8 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -167,9 +170,11 @@ class MainWindowTests : public QObject {
     void settingsAndKeysAreKeptInTheDataFolder();
     void fileFiltersAreGivenToWindowsInItsForm();
     void previewBuildIsNamedInTheTitleAndAbout();
+    void rendersTheMainWindow_data();
+    void rendersTheMainWindow();
 
   private:
-    void openWindow();
+    void openWindow(iso::Theme theme = iso::Theme::System);
     QString writeFile(const QString& name, const QByteArray& data);
     QString copyFixture(const QString& name);
     // Presses the button labelled `buttonText` on the next message box, and
@@ -206,9 +211,9 @@ void MainWindowTests::init()
     openWindow();
 }
 
-void MainWindowTests::openWindow()
+void MainWindowTests::openWindow(iso::Theme theme)
 {
-    window_ = std::make_unique<MainWindow>();
+    window_ = std::make_unique<MainWindow>(theme);
     window_->show();
     QVERIFY(QTest::qWaitForWindowExposed(window_.get()));
 
@@ -954,6 +959,74 @@ void MainWindowTests::previewBuildIsNamedInTheTitleAndAbout()
                                             : QStringLiteral("ISO Integrity Check %1 (%2)").arg(version, label);
     QVERIFY2(shown.startsWith(heading + QLatin1Char('\n')), qPrintable(shown));
     QCOMPARE(shown.contains(QStringLiteral("This is a preview build")), !label.isEmpty());
+}
+
+void MainWindowTests::rendersTheMainWindow_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
+// Saves the README's screenshots, docs/images/app-light.png and app-dark.png,
+// when ISO_GUI_SNAPSHOTS names a folder: Ubuntu's real SHA256SUMS found next
+// to the ISO, confirmed by the built-in key, ready to verify. The ISO is a
+// stand-in, so it is not verified.
+void MainWindowTests::rendersTheMainWindow()
+{
+    QFETCH(bool, dark);
+    const QString output = qEnvironmentVariable("ISO_GUI_SNAPSHOTS");
+
+    // For the picture, a folder named like the one downloads go to, rather
+    // than a temporary folder's random name.
+    QDir downloads(dir_->path());
+    if (!output.isEmpty()) {
+        downloads.setPath(QDir::temp().filePath(QStringLiteral("Downloads")));
+        QVERIFY2(!downloads.exists(), qPrintable(downloads.path() + QStringLiteral(" is in the way; move it")));
+        QVERIFY(downloads.mkpath(QStringLiteral(".")));
+    }
+    const auto removeDownloads = qScopeGuard([&] {
+        if (!output.isEmpty()) {
+            downloads.removeRecursively();
+        }
+    });
+    const auto put = [&downloads](const QString& name, const QByteArray& data) {
+        QFile file(downloads.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    QVERIFY(put(QStringLiteral("SHA256SUMS"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS"))));
+    QVERIFY(
+        put(QStringLiteral("SHA256SUMS.gpg"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS.gpg"))));
+    const QString isoName = QStringLiteral("ubuntu-26.04.1-desktop-amd64.iso");
+    QVERIFY(put(isoName, ExampleIso));
+
+    const iso::Theme theme = dark ? iso::Theme::Dark : iso::Theme::Light;
+    iso::applyTheme(*qApp, theme);
+    const auto restoreTheme = qScopeGuard([] { iso::applyTheme(*qApp, iso::Theme::System); });
+    window_.reset();
+    openWindow(theme);
+    window_->handleLaunchArgs({downloads.filePath(isoName)});
+    QCOMPARE(expected_->text(), UbuntuDesktopSha256);
+    QVERIFY2(
+        signature_->text().contains(QStringLiteral("a key built into the app for Ubuntu")),
+        qPrintable(signature_->text()));
+
+    // Tall enough to show the whole window without scrolling.
+    auto* scroll = window_->findChild<QScrollArea*>();
+    QVERIFY(scroll);
+    window_->resize(960, 600);
+    for (int i = 0; i < 20 && scroll->verticalScrollBar()->maximum() > 0; ++i) {
+        window_->resize(960, window_->height() + scroll->verticalScrollBar()->maximum());
+        QTest::qWait(20);
+    }
+    QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+    QTest::qWait(80);
+
+    if (!output.isEmpty()) {
+        QVERIFY(QDir().mkpath(output));
+        QVERIFY(window_->grab().save(
+            QDir(output).filePath(QStringLiteral("app-%1.png").arg(QString::fromLatin1(QTest::currentDataTag())))));
+    }
 }
 
 int main(int argc, char* argv[])
