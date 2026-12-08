@@ -1,5 +1,7 @@
 #include "core/checksum.h"
 
+#include "core/openpgp.h"
+
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -159,6 +161,17 @@ std::optional<QString> algorithmHintFromSourceName(const QString& sourceName)
 QList<ParsedChecksum> parseEntries(const QString& text, const QString& sourceName, QStringList* unsupportedTags)
 {
     QString normalized = text;
+    int lineOffset = 0;
+    // Only the signed part of a clearsigned listing is covered by its
+    // signature. Lines before or after it are not, and must not be read as
+    // checksums: whoever could add them could add a checksum of their own.
+    const QByteArray utf8 = text.toUtf8();
+    if (pgp::looksClearsigned(utf8)) {
+        if (const auto clearsigned = pgp::parseClearsigned(utf8)) {
+            normalized = QString::fromUtf8(clearsigned->text);
+            lineOffset = clearsigned->firstLine - 1;
+        }
+    }
     normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     const QStringList lines = normalized.split(QLatin1Char('\n'));
@@ -167,7 +180,7 @@ QList<ParsedChecksum> parseEntries(const QString& text, const QString& sourceNam
     QList<ParsedChecksum> entries;
     for (int index = 0; index < lines.size(); ++index) {
         QString unsupportedTag;
-        auto parsed = parseLine(lines.at(index), index + 1, &unsupportedTag);
+        auto parsed = parseLine(lines.at(index), lineOffset + index + 1, &unsupportedTag);
         if (!parsed.has_value()) {
             if (unsupportedTags && !unsupportedTag.isEmpty() && !unsupportedTags->contains(unsupportedTag)) {
                 unsupportedTags->append(unsupportedTag);
@@ -403,7 +416,7 @@ ParsedChecksum parseChecksumText(const QString& text, const QString& isoPath)
     return selectChecksumEntry(entries, isoPath);
 }
 
-QList<ParsedChecksum> loadChecksumEntries(const QString& checksumFilePath, qint64 maxSize)
+ChecksumListing readChecksumListing(const QString& checksumFilePath, qint64 maxSize)
 {
     const QFileInfo info(checksumFilePath);
     if (!info.exists()) {
@@ -425,17 +438,25 @@ QList<ParsedChecksum> loadChecksumEntries(const QString& checksumFilePath, qint6
             QStringLiteral("The selected checksum file could not be opened: %1").arg(file.errorString()).toStdString());
     }
 
-    QByteArray data = file.readAll();
-    if (data.startsWith("\xEF\xBB\xBF")) {
-        data.remove(0, 3);
+    ChecksumListing listing;
+    listing.path = checksumFilePath;
+    listing.data = file.readAll();
+    QByteArray text = listing.data;
+    if (text.startsWith("\xEF\xBB\xBF")) {
+        text.remove(0, 3);
     }
 
     QStringList unsupportedTags;
-    QList<ParsedChecksum> entries = parseEntries(QString::fromUtf8(data), info.fileName(), &unsupportedTags);
-    if (entries.isEmpty()) {
+    listing.entries = parseEntries(QString::fromUtf8(text), info.fileName(), &unsupportedTags);
+    if (listing.entries.isEmpty()) {
         throwNoSupportedChecksum(unsupportedTags);
     }
-    return entries;
+    return listing;
+}
+
+QList<ParsedChecksum> loadChecksumEntries(const QString& checksumFilePath, qint64 maxSize)
+{
+    return readChecksumListing(checksumFilePath, maxSize).entries;
 }
 
 ParsedChecksum loadChecksumFile(const QString& checksumFilePath, const QString& isoPath, qint64 maxSize)

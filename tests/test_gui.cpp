@@ -1,20 +1,29 @@
 // Drives MainWindow on Qt's offscreen platform, through the same widgets a user
 // touches, for the behaviour that lives in the window rather than in the core:
 // what pasting does, when Verify answers from digests already computed, and how
-// a checksum listing is matched to the selected ISO.
+// a checksum listing is matched to the selected ISO, and what is said about
+// the signature of a checksum file found next to it.
 
+#include "core/signatures.h"
+#include "gui/app_settings.h"
 #include "gui/main_window.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 #include <memory>
@@ -22,6 +31,29 @@
 namespace {
 
 constexpr int RunTimeoutMs = 20000;
+
+// tests/data/openpgp: SHA256SUMS lists example.iso, whose contents are these,
+// and other.iso; SHA256SUMS.gpg is the RSA fixture key's signature of it.
+const QByteArray ExampleIso = QByteArrayLiteral("ISO Integrity Check test image\n");
+const QString ExampleSha256 = QStringLiteral("3dadb6f77d46ae8e28f652e729234b1daa83db6fcea631525cc2265c3fd6cc0b");
+const QString OtherSha256Start = QStringLiteral("349626652bbf");
+const QString RsaFingerprint = QStringLiteral("6169666B3F731E5239B3EA61F6D9C92CB77414AD");
+
+QString fixture(const QString& name)
+{
+    return QStringLiteral(ISO_TEST_DATA_DIR "/openpgp/") + name;
+}
+
+QByteArray readFixture(const QString& name)
+{
+    QFile file(fixture(name));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+void trustFixtureKey(const QString& name)
+{
+    iso::TrustedKeyStore().add(iso::readKeyFile(fixture(name)).first());
+}
 
 QString hexDigest(const QByteArray& data, QCryptographicHash::Algorithm algorithm)
 {
@@ -64,9 +96,21 @@ class MainWindowTests : public QObject {
     void fixedTypeIsNotSwitchedBetweenTypesOfTheSameLength();
     void renamedDownloadMatchesItsListingEntry();
     void choosingTheIsoAfterImportPicksItsEntry();
+    void checksumFoundNextToTheIsoNamesItsSigner();
+    void badSignatureStopsVerification();
+    void clearsignedChecksumFileIsChecked();
+    void foundChecksumIsDroppedForAnIsoItDoesNotList();
+    void findingChecksumFilesCanBeSwitchedOff();
+    void openedKeyIsTrustedAfterConfirmation();
+    void openedSignatureImportsTheFileItSigns();
 
   private:
+    void openWindow();
     QString writeFile(const QString& name, const QByteArray& data);
+    QString copyFixture(const QString& name);
+    // Presses the button labelled `buttonText` on the next message box, and
+    // keeps what the box said in `shown`.
+    void answerNextMessageBox(const QString& buttonText, QString* shown);
     void pasteIntoExpected(const QString& text);
     void clickVerifyAndWait();
     QString statusText() const { return status_->text(); }
@@ -79,6 +123,9 @@ class MainWindowTests : public QObject {
     QLabel* detail_ = nullptr;
     QPushButton* verify_ = nullptr;
     QComboBox* hashType_ = nullptr;
+    QLabel* signature_ = nullptr;
+    QPushButton* addKey_ = nullptr;
+    QPointer<QTimer> answerTimer_;
 };
 
 void MainWindowTests::init()
@@ -86,6 +133,21 @@ void MainWindowTests::init()
     dir_ = std::make_unique<QTemporaryDir>();
     QVERIFY(dir_->isValid());
 
+    // Each test starts with the default settings and no trusted keys. In test
+    // mode the key store is under ~/.qttest, not the user's own.
+    QSettings(
+        QSettings::defaultFormat(),
+        QSettings::UserScope,
+        QStringLiteral("KaroqDave"),
+        QStringLiteral("ISO Integrity Check"))
+        .clear();
+    QDir(iso::TrustedKeyStore::defaultDirectory()).removeRecursively();
+
+    openWindow();
+}
+
+void MainWindowTests::openWindow()
+{
     window_ = std::make_unique<MainWindow>();
     window_->show();
     QVERIFY(QTest::qWaitForWindowExposed(window_.get()));
@@ -96,13 +158,44 @@ void MainWindowTests::init()
     detail_ = widgetNamed<QLabel>(window_.get(), QStringLiteral("Verification details"));
     verify_ = widgetNamed<QPushButton>(window_.get(), QStringLiteral("Calculate or verify checksum"));
     hashType_ = widgetNamed<QComboBox>(window_.get(), QStringLiteral("Hash type"));
-    QVERIFY(expected_ && computed_ && status_ && detail_ && verify_ && hashType_);
+    signature_ = widgetNamed<QLabel>(window_.get(), QStringLiteral("Checksum file signature"));
+    addKey_ = widgetNamed<QPushButton>(window_.get(), QStringLiteral("Add publisher key"));
+    QVERIFY(expected_ && computed_ && status_ && detail_ && verify_ && hashType_ && signature_ && addKey_);
 }
 
 void MainWindowTests::cleanup()
 {
+    delete answerTimer_;
     window_.reset();
     dir_.reset();
+}
+
+QString MainWindowTests::copyFixture(const QString& name)
+{
+    return writeFile(name, readFixture(name));
+}
+
+void MainWindowTests::answerNextMessageBox(const QString& buttonText, QString* shown)
+{
+    delete answerTimer_;
+    answerTimer_ = new QTimer(this);
+    answerTimer_->setInterval(20);
+    QTimer* timer = answerTimer_;
+    connect(timer, &QTimer::timeout, this, [timer, buttonText, shown]() {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!box) {
+            return;
+        }
+        for (QAbstractButton* button : box->buttons()) {
+            if (button->text() == buttonText) {
+                *shown = box->text() + QLatin1Char('\n') + box->informativeText();
+                timer->stop();
+                button->click();
+                return;
+            }
+        }
+    });
+    answerTimer_->start();
 }
 
 QString MainWindowTests::writeFile(const QString& name, const QByteArray& data)
@@ -273,6 +366,152 @@ void MainWindowTests::choosingTheIsoAfterImportPicksItsEntry()
     QCOMPARE(expected_->text(), sha256);
 }
 
+void MainWindowTests::checksumFoundNextToTheIsoNamesItsSigner()
+{
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS.gpg")).isEmpty());
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+
+    window_->handleLaunchArgs({isoPath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY2(statusText().contains(QStringLiteral("found next to it")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("SHA256SUMS")), qPrintable(detail_->text()));
+
+    // Signed, but by a key the user has not said they trust.
+    QVERIFY(signature_->isVisible());
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you have not added")), qPrintable(signature_->text()));
+    QString shownText = signature_->text();
+    shownText.replace(QChar(0x00A0), QLatin1Char(' '));
+    QVERIFY2(shownText.contains(iso::pgp::formatFingerprint(RsaFingerprint)), qPrintable(shownText));
+    QVERIFY(addKey_->isVisible());
+
+    // Trusted before Verify, which checks the signature again.
+    trustFixtureKey(QStringLiteral("rsa.asc"));
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("Match:")), qPrintable(statusText()));
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you trust")), qPrintable(signature_->text()));
+    QVERIFY2(
+        detail_->text().contains(QStringLiteral("SHA256SUMS carries a good signature from")),
+        qPrintable(detail_->text()));
+    QVERIFY(!addKey_->isVisible());
+
+    // The signature vouches for the file's checksum, not for one typed over it.
+    expected_->setText(QString(64, QLatin1Char('b')));
+    QVERIFY(!signature_->isVisible());
+}
+
+void MainWindowTests::badSignatureStopsVerification()
+{
+    // One character of another entry changed after signing.
+    QByteArray sums = readFixture(QStringLiteral("SHA256SUMS"));
+    QVERIFY(sums.contains(OtherSha256Start.toLatin1()));
+    sums.replace(OtherSha256Start.toLatin1(), QByteArrayLiteral("449626652bbf"));
+    QVERIFY(!writeFile(QStringLiteral("SHA256SUMS"), sums).isEmpty());
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS.gpg")).isEmpty());
+    trustFixtureKey(QStringLiteral("rsa.asc"));
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+
+    window_->handleLaunchArgs({isoPath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY2(signature_->text().contains(QStringLiteral("is not valid")), qPrintable(signature_->text()));
+
+    // The ISO's own line is untouched, but nothing in the file can be relied on.
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("signature is not valid")), qPrintable(statusText()));
+    QVERIFY(computed_->text().isEmpty());
+}
+
+void MainWindowTests::clearsignedChecksumFileIsChecked()
+{
+    QVERIFY(!writeFile(QStringLiteral("Distro-CHECKSUM"), readFixture(QStringLiteral("CHECKSUM"))).isEmpty());
+    trustFixtureKey(QStringLiteral("ed25519.asc"));
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+
+    window_->handleLaunchArgs({isoPath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you trust")), qPrintable(signature_->text()));
+
+    clickVerifyAndWait();
+    QVERIFY2(statusText().contains(QStringLiteral("Match:")), qPrintable(statusText()));
+    QVERIFY2(detail_->text().contains(QStringLiteral("good signature")), qPrintable(detail_->text()));
+}
+
+void MainWindowTests::foundChecksumIsDroppedForAnIsoItDoesNotList()
+{
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    const QString examplePath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    const QString otherPath = writeFile(QStringLiteral("other.iso"), QByteArrayLiteral("other"));
+    const QString unlistedPath = writeFile(QStringLiteral("unlisted.iso"), QByteArrayLiteral("unlisted"));
+    QVERIFY(QDir(dir_->path()).mkdir(QStringLiteral("elsewhere")));
+    const QString elsewherePath = writeFile(QStringLiteral("elsewhere/example.iso"), ExampleIso);
+
+    window_->handleLaunchArgs({examplePath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY2(
+        signature_->text().contains(QStringLiteral("No signature was found for SHA256SUMS")),
+        qPrintable(signature_->text()));
+
+    // Listed in the same file: its own entry is taken.
+    window_->handleLaunchArgs({otherPath});
+    QVERIFY2(expected_->text().startsWith(OtherSha256Start), qPrintable(expected_->text()));
+
+    // Not listed: the checksum goes with the file it came from.
+    window_->handleLaunchArgs({unlistedPath});
+    QVERIFY(expected_->text().isEmpty());
+    QVERIFY(!signature_->isVisible());
+
+    // The same name in another folder is another download.
+    window_->handleLaunchArgs({examplePath});
+    QCOMPARE(expected_->text(), ExampleSha256);
+    window_->handleLaunchArgs({elsewherePath});
+    QVERIFY(expected_->text().isEmpty());
+}
+
+void MainWindowTests::findingChecksumFilesCanBeSwitchedOff()
+{
+    iso::AppSettings settings = iso::loadAppSettings();
+    settings.findChecksumFiles = false;
+    iso::saveAppSettings(settings);
+    openWindow();
+
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY(expected_->text().isEmpty());
+    QVERIFY2(statusText().contains(QStringLiteral("Paste or import")), qPrintable(statusText()));
+}
+
+void MainWindowTests::openedKeyIsTrustedAfterConfirmation()
+{
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS.gpg")).isEmpty());
+    const QString isoPath = writeFile(QStringLiteral("example.iso"), ExampleIso);
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY(addKey_->isVisible());
+
+    QString prompt;
+    answerNextMessageBox(QStringLiteral("Trust this key"), &prompt);
+    window_->handleLaunchArgs({fixture(QStringLiteral("rsa.asc"))});
+
+    QVERIFY2(prompt.contains(iso::pgp::formatFingerprint(RsaFingerprint)), qPrintable(prompt));
+    QVERIFY2(prompt.contains(QStringLiteral("This is the key that signed the checksum file")), qPrintable(prompt));
+    QVERIFY(iso::TrustedKeyStore().contains(RsaFingerprint));
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you trust")), qPrintable(signature_->text()));
+    QVERIFY(!addKey_->isVisible());
+}
+
+void MainWindowTests::openedSignatureImportsTheFileItSigns()
+{
+    QVERIFY(!copyFixture(QStringLiteral("SHA256SUMS")).isEmpty());
+    const QString signaturePath = copyFixture(QStringLiteral("SHA256SUMS.gpg"));
+    trustFixtureKey(QStringLiteral("rsa.asc"));
+
+    window_->handleLaunchArgs({signaturePath});
+    // No ISO yet, so the listing's first entry stands in.
+    QCOMPARE(expected_->text(), ExampleSha256);
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you trust")), qPrintable(signature_->text()));
+}
+
 int main(int argc, char* argv[])
 {
     // No display needed, unless one was asked for explicitly to watch the run.
@@ -284,6 +523,8 @@ int main(int argc, char* argv[])
     QTemporaryDir settingsDir;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    // And the trusted keys out of the user's own store.
+    QStandardPaths::setTestModeEnabled(true);
 
     QApplication app(argc, argv);
     MainWindowTests tests;

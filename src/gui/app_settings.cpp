@@ -39,6 +39,7 @@ AppSettings loadAppSettings()
     result.lastIsoDir = settings.value(QStringLiteral("lastIsoDir")).toString();
     result.lastChecksumDir = settings.value(QStringLiteral("lastChecksumDir")).toString();
     result.unbufferedReads = settings.value(QStringLiteral("unbufferedReads"), false).toBool();
+    result.findChecksumFiles = settings.value(QStringLiteral("findChecksumFiles"), true).toBool();
     return result;
 }
 
@@ -50,6 +51,7 @@ void saveAppSettings(const AppSettings& settings)
     store.setValue(QStringLiteral("lastIsoDir"), settings.lastIsoDir);
     store.setValue(QStringLiteral("lastChecksumDir"), settings.lastChecksumDir);
     store.setValue(QStringLiteral("unbufferedReads"), settings.unbufferedReads);
+    store.setValue(QStringLiteral("findChecksumFiles"), settings.findChecksumFiles);
 }
 
 QString browseStartDirectory(const QString& savedDir)

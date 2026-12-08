@@ -25,3 +25,7 @@
 *.png binary
 *.ico binary
 *.zip binary
+
+# Test fixtures are compared byte for byte, and signed: a line ending
+# converted on checkout would break the signatures over them.
+tests/data/** -text
