@@ -1,5 +1,6 @@
 #include "gui/main_window.h"
 
+#include "core/builtin_keys.h"
 #include "core/checksum.h"
 #include "core/cosign.h"
 #include "core/discovery.h"
@@ -138,6 +139,44 @@ QByteArray trailingDigestKey(const iso::TrailingDigestRequest& request)
 QString signerName(const iso::pgp::SignatureVerdict& verdict)
 {
     return verdict.signer ? verdict.signer->displayName() : verdict.issuer;
+}
+
+// The built-in key that made a good signature, unless the user added that key
+// themselves: then it is theirs to vouch for.
+const iso::BuiltInKey* builtInSigner(const iso::TrustedKeyStore& store, const iso::pgp::SignatureVerdict& verdict)
+{
+    const iso::BuiltInKey* key = iso::findBuiltInKey(verdict.signerFingerprint);
+    return key && !store.contains(key->fingerprint) ? key : nullptr;
+}
+
+// Why the key that made a good signature is trusted, to follow its name.
+QString trustedKeyNote(const iso::TrustedKeyStore& store, const iso::pgp::SignatureVerdict& verdict)
+{
+    if (const iso::BuiltInKey* key = builtInSigner(store, verdict)) {
+        return QStringLiteral("a key built into the app for %1").arg(key->publisher);
+    }
+    return QStringLiteral("a key you trust");
+}
+
+// The tooltip lines on a good signature's key: its fingerprint, and for a
+// built-in key where that fingerprint is published.
+QString signingKeyToolTip(const iso::TrustedKeyStore& store, const iso::pgp::SignatureVerdict& verdict)
+{
+    QStringList lines;
+    if (verdict.signer) {
+        lines.append(QStringLiteral("Key fingerprint: %1").arg(iso::pgp::formatFingerprint(verdict.signerFingerprint)));
+    } else if (!verdict.signerFingerprint.isEmpty()) {
+        lines.append(QStringLiteral("Key fingerprint (SHA-256): %1")
+                         .arg(iso::cosign::formatFingerprint(verdict.signerFingerprint)));
+    }
+    if (verdict.signedAt.isValid()) {
+        lines.append(
+            QStringLiteral("Signed on %1").arg(verdict.signedAt.toUTC().toString(QStringLiteral("yyyy-MM-dd"))));
+    }
+    if (const iso::BuiltInKey* key = builtInSigner(store, verdict)) {
+        lines.append(QStringLiteral("Built into the app, as published at %1").arg(key->source));
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 QLabel* fieldLabel(const QString& text)
@@ -1042,7 +1081,10 @@ void MainWindow::recheckListingSignature()
         listingSignature.reset();
     } else {
         listingSignature = iso::checkListingSignature(
-            importedListingPath, importedListingData, trustedKeys.keys(), importedSignaturePath);
+            importedListingPath,
+            importedListingData,
+            iso::TrustedKeys::from(trustedKeys).openPgp,
+            importedSignaturePath);
     }
     updateSignatureLabel();
 }
@@ -1093,13 +1135,9 @@ void MainWindow::updateSignatureLabel()
     } else {
         switch (verdict.status) {
         case iso::pgp::SignatureStatus::Valid:
-            text = QStringLiteral("Signed by %1, a key you trust, so this checksum is the publisher's own.")
-                       .arg(verdict.signer ? verdict.signer->displayName() : verdict.issuer);
-            toolTip =
-                QStringLiteral("Key fingerprint: %1\nSigned on %2")
-                    .arg(
-                        verdict.signer ? iso::pgp::formatFingerprint(verdict.signer->fingerprint()) : verdict.issuer,
-                        verdict.signedAt.toUTC().toString(QStringLiteral("yyyy-MM-dd")));
+            text = QStringLiteral("Signed by %1, %2, so this checksum is the publisher's own.")
+                       .arg(signerName(verdict), trustedKeyNote(trustedKeys, verdict));
+            toolTip = signingKeyToolTip(trustedKeys, verdict);
             color = palette.statusMatch;
             break;
         case iso::pgp::SignatureStatus::Invalid:
@@ -1149,8 +1187,8 @@ QString MainWindow::signatureResultNote(const iso::VerificationResult& result) c
     const iso::pgp::SignatureVerdict& verdict = listingSignature->verdict;
     switch (verdict.status) {
     case iso::pgp::SignatureStatus::Valid:
-        return QStringLiteral("%1 carries a good signature from %2, a key you trust.")
-            .arg(name, verdict.signer ? verdict.signer->displayName() : verdict.issuer);
+        return QStringLiteral("%1 carries a good signature from %2, %3.")
+            .arg(name, signerName(verdict), trustedKeyNote(trustedKeys, verdict));
     case iso::pgp::SignatureStatus::UnknownKey:
         return QStringLiteral("%1 is signed by a key you have not added, so who published it is not yet confirmed.")
             .arg(name);
@@ -1328,16 +1366,9 @@ void MainWindow::updateImageSignatureLabel()
     } else {
         switch (verdict->status) {
         case iso::pgp::SignatureStatus::Valid:
-            text = QStringLiteral("%1 is a good signature of this ISO from %2, a key you trust, so the ISO is the "
-                                  "publisher's own.")
-                       .arg(name, signerName(*verdict));
-            if (verdict->signer) {
-                toolTip = QStringLiteral("Key fingerprint: %1\nSigned on %2\n%3")
-                              .arg(
-                                  iso::pgp::formatFingerprint(verdict->signer->fingerprint()),
-                                  verdict->signedAt.toUTC().toString(QStringLiteral("yyyy-MM-dd")),
-                                  toolTip);
-            }
+            text = QStringLiteral("%1 is a good signature of this ISO from %2, %3, so the ISO is the publisher's own.")
+                       .arg(name, signerName(*verdict), trustedKeyNote(trustedKeys, *verdict));
+            toolTip = QStringLiteral("%1\n%2").arg(signingKeyToolTip(trustedKeys, *verdict), toolTip);
             color = palette.statusMatch;
             break;
         case iso::pgp::SignatureStatus::Invalid:
@@ -1654,15 +1685,15 @@ void MainWindow::presentResult(const iso::VerificationResult& result, bool fromC
                 // checksum would: there is nothing left to compare.
                 status = iso::VerificationStatus::Match;
                 message = QStringLiteral("The ISO's signature is good, so it is the publisher's own.");
-                detail = QStringLiteral("%1 is a good signature of it from %2, a key you trust.")
-                             .arg(name, signerName(*imageVerdict));
+                detail = QStringLiteral("%1 is a good signature of it from %2, %3.")
+                             .arg(name, signerName(*imageVerdict), trustedKeyNote(trustedKeys, *imageVerdict));
             } else if (status == iso::VerificationStatus::Match) {
-                detail = QStringLiteral("%1 %2 is a good signature of it too, from %3, a key you trust.")
-                             .arg(detail, name, signerName(*imageVerdict));
+                detail = QStringLiteral("%1 %2 is a good signature of it too, from %3, %4.")
+                             .arg(detail, name, signerName(*imageVerdict), trustedKeyNote(trustedKeys, *imageVerdict));
             } else {
-                detail = QStringLiteral("%1 Yet %2 is a good signature of the ISO from %3, a key you trust, so the "
-                                        "expected checksum is likely for another file.")
-                             .arg(detail, name, signerName(*imageVerdict));
+                detail = QStringLiteral("%1 Yet %2 is a good signature of the ISO from %3, %4, so the expected "
+                                        "checksum is likely for another file.")
+                             .arg(detail, name, signerName(*imageVerdict), trustedKeyNote(trustedKeys, *imageVerdict));
             }
             break;
         case iso::pgp::SignatureStatus::Invalid: {

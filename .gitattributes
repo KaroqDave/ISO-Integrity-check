@@ -29,3 +29,7 @@
 # Test fixtures are compared byte for byte, and signed: a line ending
 # converted on checkout would break the signatures over them.
 tests/data/** -text
+
+# The keys built into the app are kept exactly as fetched, whatever the
+# platform they are checked out on.
+resources/publisher-keys/** -text

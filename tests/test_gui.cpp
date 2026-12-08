@@ -4,10 +4,12 @@
 // a checksum listing is matched to the selected ISO, and what is said about
 // the signature of a checksum file found next to it, and of the ISO itself.
 
+#include "core/builtin_keys.h"
 #include "core/cosign.h"
 #include "core/signatures.h"
 #include "gui/app_settings.h"
 #include "gui/main_window.h"
+#include "gui/trusted_keys_dialog.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -18,6 +20,7 @@
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
@@ -88,6 +91,17 @@ void trustImageKey(const QString& name)
 const QString ImageRsaFingerprint = QStringLiteral("1DD641ACFB3CB8DF843371D1E617C5C7C7F68442");
 const QString CosignFingerprint = QStringLiteral("E309FAAA48BA9F7EA937A9233ADDE95A1E2036CF39B43751918935426C4A6E68");
 
+// tests/data/builtin-keys: Ubuntu 26.04.1's real SHA256SUMS, signed with
+// Ubuntu's release key, which is built into the app.
+QByteArray readBuiltInKeyFixture(const QString& name)
+{
+    QFile file(QStringLiteral(ISO_TEST_DATA_DIR "/builtin-keys/") + name);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+const QString UbuntuFingerprint = QStringLiteral("843938DF228D22F7B3742BC0D94AA3F0EFE21092");
+const QString UbuntuDesktopSha256 = QStringLiteral("601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f");
+
 QString hexDigest(const QByteArray& data, QCryptographicHash::Algorithm algorithm)
 {
     return QString::fromLatin1(QCryptographicHash::hash(data, algorithm).toHex());
@@ -146,6 +160,9 @@ class MainWindowTests : public QObject {
     void cosignKeyAddedAfterVerifyAnswersFromTheCache();
     void cosignSignatureByAnotherKeyIsNotConfirmed();
     void droppedIsoSignatureIsUsedForARenamedDownload();
+    void builtInKeyConfirmsARealChecksumFile();
+    void switchedOffBuiltInKeyCanBeSwitchedBackOn();
+    void trustedKeysDialogListsBuiltInKeys();
     void previewBuildIsNamedInTheTitleAndAbout();
 
   private:
@@ -685,13 +702,18 @@ void MainWindowTests::cosignKeyAddedAfterVerifyAnswersFromTheCache()
                  .isEmpty());
 
     window_->handleLaunchArgs({isoPath});
-    QVERIFY2(imageSignature_->text().contains(QStringLiteral("cosign")), qPrintable(imageSignature_->text()));
-    QVERIFY(addImageKey_->isVisible());
+    // Bazzite's key is built in, so only reading the ISO tells whether it made
+    // the signature.
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("against Bazzite cosign key EFAA")),
+        qPrintable(imageSignature_->text()));
+    QVERIFY(!addImageKey_->isVisible());
 
     // Unconfirmed, but the digest its check needs is made all the same.
     clickVerifyAndWait();
     QVERIFY2(!statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
     QVERIFY2(detail_->text().contains(QStringLiteral("does not confirm who published")), qPrintable(detail_->text()));
+    QVERIFY(addImageKey_->isVisible());
 
     QString prompt;
     answerNextMessageBox(QStringLiteral("Trust this key"), &prompt);
@@ -718,7 +740,9 @@ void MainWindowTests::cosignSignatureByAnotherKeyIsNotConfirmed()
     trustImageKey(QStringLiteral("other-cosign.pub"));
 
     window_->handleLaunchArgs({isoPath});
-    QVERIFY2(imageSignature_->text().contains(QStringLiteral("cosign key EC4E")), qPrintable(imageSignature_->text()));
+    QVERIFY2(
+        imageSignature_->text().contains(QStringLiteral("against the trusted cosign keys")),
+        qPrintable(imageSignature_->text()));
 
     clickVerifyAndWait();
     QVERIFY2(!statusText().contains(QStringLiteral("signature is good")), qPrintable(statusText()));
@@ -726,6 +750,113 @@ void MainWindowTests::cosignSignatureByAnotherKeyIsNotConfirmed()
         imageSignature_->text().contains(QStringLiteral("does not match any cosign key you trust")),
         qPrintable(imageSignature_->text()));
     QVERIFY(addImageKey_->isVisible());
+}
+
+void MainWindowTests::builtInKeyConfirmsARealChecksumFile()
+{
+    QVERIFY(!writeFile(QStringLiteral("SHA256SUMS"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS")))
+                 .isEmpty());
+    QVERIFY(
+        !writeFile(
+             QStringLiteral("SHA256SUMS.gpg"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS.gpg")))
+             .isEmpty());
+    // Not the real ISO, but the checksum file's entry for it is what is shown.
+    const QString isoPath = writeFile(QStringLiteral("ubuntu-26.04.1-desktop-amd64.iso"), ExampleIso);
+
+    // No key was added.
+    window_->handleLaunchArgs({isoPath});
+    QCOMPARE(expected_->text(), UbuntuDesktopSha256);
+    QVERIFY2(
+        signature_->text().contains(QStringLiteral("a key built into the app for Ubuntu, so this checksum is the "
+                                                   "publisher's own")),
+        qPrintable(signature_->text()));
+    QVERIFY2(
+        signature_->toolTip().contains(QStringLiteral("https://ubuntu.com/tutorials/how-to-verify-ubuntu")),
+        qPrintable(signature_->toolTip()));
+    QVERIFY(!addKey_->isVisible());
+    QVERIFY(iso::TrustedKeyStore().keys().isEmpty());
+}
+
+void MainWindowTests::switchedOffBuiltInKeyCanBeSwitchedBackOn()
+{
+    QVERIFY(!writeFile(QStringLiteral("SHA256SUMS"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS")))
+                 .isEmpty());
+    QVERIFY(
+        !writeFile(
+             QStringLiteral("SHA256SUMS.gpg"), readBuiltInKeyFixture(QStringLiteral("ubuntu-26.04.1-SHA256SUMS.gpg")))
+             .isEmpty());
+    const QString isoPath = writeFile(QStringLiteral("ubuntu-26.04.1-desktop-amd64.iso"), ExampleIso);
+    iso::TrustedKeyStore().setBuiltInKeyEnabled(UbuntuFingerprint, false);
+
+    window_->handleLaunchArgs({isoPath});
+    QVERIFY2(signature_->text().contains(QStringLiteral("a key you have not added")), qPrintable(signature_->text()));
+    QVERIFY(addKey_->isVisible());
+
+    // Opening the key, as the publisher offers it, turns it back on rather
+    // than adding a copy.
+    QFile builtInKey(QStringLiteral(":/publisher-keys/ubuntu-cdimage-2012.asc"));
+    QVERIFY(builtInKey.open(QIODevice::ReadOnly));
+    const QString keyPath = writeFile(QStringLiteral("ubuntu-archive-keyring.asc"), builtInKey.readAll());
+    QString prompt;
+    answerNextMessageBox(QStringLiteral("Switch on"), &prompt);
+    window_->handleLaunchArgs({keyPath});
+    QVERIFY2(prompt.contains(QStringLiteral("built into the app as Ubuntu's key")), qPrintable(prompt));
+    QVERIFY(iso::TrustedKeyStore().builtInKeyEnabled(UbuntuFingerprint));
+    QVERIFY(iso::TrustedKeyStore().keys().isEmpty());
+    QVERIFY2(
+        signature_->text().contains(QStringLiteral("a key built into the app for Ubuntu")),
+        qPrintable(signature_->text()));
+    QVERIFY(!addKey_->isVisible());
+}
+
+void MainWindowTests::trustedKeysDialogListsBuiltInKeys()
+{
+    trustFixtureKey(QStringLiteral("rsa.asc"));
+    iso::TrustedKeyStore store;
+    iso::TrustedKeysDialog dialog(store);
+    auto* list = dialog.findChild<QListWidget*>();
+    QVERIFY(list);
+    QPushButton* remove = nullptr;
+    for (QPushButton* button : dialog.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Remove")) {
+            remove = button;
+        }
+    }
+    QVERIFY(remove);
+
+    QListWidgetItem* own = nullptr;
+    QListWidgetItem* ubuntu = nullptr;
+    int builtIn = 0;
+    for (int row = 0; row < list->count(); ++row) {
+        QListWidgetItem* item = list->item(row);
+        // Built-in keys are the rows with a checkbox.
+        if (item->data(Qt::CheckStateRole).isValid()) {
+            ++builtIn;
+            QCOMPARE(item->checkState(), Qt::Checked);
+        }
+        if (item->text().contains(iso::pgp::formatFingerprint(RsaFingerprint))) {
+            own = item;
+        }
+        if (item->text().startsWith(QStringLiteral("Ubuntu: "))) {
+            ubuntu = item;
+        }
+    }
+    QCOMPARE(builtIn, iso::builtInKeys().size());
+    QVERIFY(own && ubuntu);
+    QVERIFY(!own->data(Qt::CheckStateRole).isValid());
+
+    // A key the user added can be removed; a built-in one is switched off.
+    list->setCurrentItem(own);
+    QVERIFY(remove->isEnabled());
+    list->setCurrentItem(ubuntu);
+    QVERIFY(!remove->isEnabled());
+
+    ubuntu->setCheckState(Qt::Unchecked);
+    QVERIFY(!store.builtInKeyEnabled(UbuntuFingerprint));
+    QVERIFY(dialog.changed());
+    ubuntu->setCheckState(Qt::Checked);
+    QVERIFY(store.builtInKeyEnabled(UbuntuFingerprint));
+    QCOMPARE(store.keys().size(), 1);
 }
 
 void MainWindowTests::droppedIsoSignatureIsUsedForARenamedDownload()

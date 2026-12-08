@@ -27,14 +27,6 @@ enum class ImageSignatureFormat {
     Other,
 };
 
-// The keys the user trusts, of both kinds.
-struct TrustedKeys {
-    QList<pgp::PublicKey> openPgp;
-    QList<cosign::PublicKey> cosign;
-
-    static TrustedKeys from(const TrustedKeyStore& store) { return {store.keys(), store.cosignKeys()}; }
-};
-
 struct ImageSignature {
     QString path;
     ImageSignatureFormat format = ImageSignatureFormat::Other;

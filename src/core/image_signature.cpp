@@ -130,7 +130,7 @@ previewImageSignature(const ImageSignature& signature, const TrustedKeys& keys, 
             preview.settled = noTrustedCosignKey();
         } else {
             preview.expectedSigner =
-                keys.cosign.size() == 1 ? keys.cosign.first().displayName() : QStringLiteral("your cosign keys");
+                keys.cosign.size() == 1 ? keys.cosign.first().displayName() : QStringLiteral("the trusted cosign keys");
         }
         break;
     case ImageSignatureFormat::Other:
@@ -170,6 +170,7 @@ pgp::SignatureVerdict checkImageSignature(
                     pgp::SignatureStatus::Valid,
                     QStringLiteral("Good signature from %1.").arg(key.displayName()),
                     key.displayName());
+                verdict.signerFingerprint = key.fingerprint();
                 return verdict;
             }
         }

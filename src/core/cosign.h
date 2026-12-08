@@ -21,12 +21,15 @@ struct PublicKey {
     QByteArray point;
     // The DER SubjectPublicKeyInfo the PEM file holds, to store it.
     QByteArray spki;
+    // Whose key it is, when the app knows: a built-in key's publisher. The
+    // key file itself names no one.
+    QString owner;
 
     // SHA-256 of the DER key, in upper-case hexadecimal: what the key is
     // stored and compared under.
     QString fingerprint() const;
     // "cosign key 1A2B 3C4D 5E6F 7A8B", from the fingerprint, as a key has no
-    // name of its own.
+    // name of its own; "Bazzite cosign key ..." when its owner is known.
     QString displayName() const;
     // The key as a PEM file, as cosign writes it.
     QByteArray toPem() const;

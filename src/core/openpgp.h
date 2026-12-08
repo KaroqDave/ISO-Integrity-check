@@ -77,6 +77,9 @@ struct SignatureVerdict {
     QString message;
     // The key that made the signature, when it is a trusted one.
     std::optional<PublicKey> signer;
+    // Its fingerprint, set for a trusted key of either kind: a cosign key,
+    // which has no PublicKey here, too.
+    QString signerFingerprint;
     // What the signature says made it, formatted for display: a fingerprint,
     // or a key ID when that is all it names. Empty when it names neither.
     QString issuer;

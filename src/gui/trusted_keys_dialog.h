@@ -8,6 +8,7 @@
 #include <QStringList>
 
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QWidget;
 
@@ -32,24 +33,25 @@ int promptToTrustKeys(
 // Whether `key`, or one of its subkeys, is the key `issuer` names.
 bool keyMatchesIssuer(const pgp::PublicKey& key, const QString& issuer);
 
-// The keys the user trusts, to add to and remove from.
+// The keys the user trusts: those they added, to add to and remove from, and
+// those built into the app, to switch off and on.
 class TrustedKeysDialog : public QDialog {
     Q_OBJECT
 
   public:
     explicit TrustedKeysDialog(TrustedKeyStore& store, QWidget* parent = nullptr);
 
-    // Whether a key was added or removed while it was open.
+    // Whether a key was added, removed, or switched off or on while it was open.
     bool changed() const { return changed_; }
 
   private:
     void reload();
     void addKey();
     void removeSelected();
+    void builtInKeyToggled(QListWidgetItem* item);
+    void updateRemoveButton();
 
     TrustedKeyStore& store_;
-    // The fingerprint of the key on each row, of either kind.
-    QStringList fingerprints_;
     QListWidget* list_ = nullptr;
     QPushButton* removeButton_ = nullptr;
     bool changed_ = false;

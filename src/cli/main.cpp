@@ -1,3 +1,4 @@
+#include "core/builtin_keys.h"
 #include "core/checksum.h"
 #include "core/cosign.h"
 #include "core/discovery.h"
@@ -31,6 +32,7 @@ struct CliOptions {
     QString imageSignaturePath;
     bool skipImageSignature = false;
     QStringList keyFiles;
+    bool builtInKeys = true;
     bool requireSignature = false;
     bool findChecksum = false;
     QStringList algorithms;
@@ -62,12 +64,34 @@ QString lineReference(const iso::ParsedChecksum& entry)
                                     : QStringLiteral("line %1 (%2)").arg(entry.lineNumber).arg(entry.filename);
 }
 
+// Prints the key that made a good signature, and when it is one built into
+// the app, for which publisher. `builtInKeys` is whether those are in use.
+void printSigningKey(QTextStream& out, const iso::pgp::SignatureVerdict& verdict, bool builtInKeys)
+{
+    const QString& fingerprint = verdict.signerFingerprint;
+    if (fingerprint.isEmpty()) {
+        return;
+    }
+    out << "Signing key: ";
+    if (verdict.signer) {
+        out << iso::pgp::formatFingerprint(fingerprint);
+    } else {
+        out << iso::cosign::formatFingerprint(fingerprint) << " (SHA-256 of the cosign key)";
+    }
+    const iso::BuiltInKey* builtIn = builtInKeys ? iso::findBuiltInKey(fingerprint) : nullptr;
+    if (builtIn && iso::TrustedKeyStore().builtInKeyEnabled(fingerprint)) {
+        out << ", built into the app for " << builtIn->publisher;
+    }
+    out << '\n';
+}
+
 // Prints what checking the checksum file's signature said. Returns the exit
 // code to stop with before reading the ISO, or 0 to go on: a bad signature
 // means the checksums themselves cannot be trusted, so hashing a multi-gigabyte
 // file against them would only waste time. `required` is false when a
 // signature of the ISO itself may still meet --require-signature.
-int reportSignature(const iso::ListingSignature& signature, const QString& checksumName, bool required)
+int reportSignature(
+    const iso::ListingSignature& signature, const QString& checksumName, bool required, bool builtInKeys)
 {
     QTextStream out(stdout);
     QTextStream err(stderr);
@@ -88,7 +112,7 @@ int reportSignature(const iso::ListingSignature& signature, const QString& check
     switch (verdict.status) {
     case iso::pgp::SignatureStatus::Valid:
         out << "Signature (" << source << "): " << verdict.message << '\n';
-        out << "Signing key: " << iso::pgp::formatFingerprint(verdict.signer->fingerprint()) << '\n';
+        printSigningKey(out, verdict, builtInKeys);
         return 0;
     case iso::pgp::SignatureStatus::Invalid:
         out << "Signature (" << source << "): BAD: " << verdict.message << '\n' << Qt::flush;
@@ -113,10 +137,11 @@ int reportSignature(const iso::ListingSignature& signature, const QString& check
     return 0;
 }
 
-// The trusted keys, and those given with --key for this run, of either kind.
-iso::TrustedKeys loadKeys(const QStringList& keyFiles)
+// The trusted keys, built-in ones included unless `builtInKeys` is false, and
+// those given with --key for this run, of either kind.
+iso::TrustedKeys loadKeys(const QStringList& keyFiles, bool builtInKeys)
 {
-    iso::TrustedKeys keys = iso::TrustedKeys::from(iso::TrustedKeyStore());
+    iso::TrustedKeys keys = iso::TrustedKeys::from(iso::TrustedKeyStore(), builtInKeys);
     for (const QString& keyFile : keyFiles) {
         const QByteArray data = iso::readSmallFile(keyFile, iso::MaxKeyFileSize, QStringLiteral("key file"));
         if (iso::cosign::looksLikePublicKey(data)) {
@@ -130,7 +155,7 @@ iso::TrustedKeys loadKeys(const QStringList& keyFiles)
 
 // Prints what checking the ISO's own signature said. Returns 1 when it is bad.
 int reportImageSignature(
-    const iso::pgp::SignatureVerdict& verdict, const iso::ImageSignature& signature, const iso::TrustedKeys& keys)
+    const iso::pgp::SignatureVerdict& verdict, const iso::ImageSignature& signature, bool builtInKeys)
 {
     QTextStream out(stdout);
     QTextStream err(stderr);
@@ -138,17 +163,7 @@ int reportImageSignature(
     switch (verdict.status) {
     case iso::pgp::SignatureStatus::Valid:
         out << "ISO signature (" << source << "): " << verdict.message << '\n';
-        if (verdict.signer) {
-            out << "Signing key: " << iso::pgp::formatFingerprint(verdict.signer->fingerprint()) << '\n';
-        } else {
-            for (const iso::cosign::PublicKey& key : keys.cosign) {
-                if (key.displayName() == verdict.issuer) {
-                    out << "Signing key: " << iso::cosign::formatFingerprint(key.fingerprint())
-                        << " (SHA-256 of the cosign key)\n";
-                    break;
-                }
-            }
-        }
+        printSigningKey(out, verdict, builtInKeys);
         return 0;
     case iso::pgp::SignatureStatus::Invalid:
         out << "ISO signature (" << source << "): BAD: " << verdict.message << '\n' << Qt::flush;
@@ -237,6 +252,10 @@ CliOptions parseOptions(QCoreApplication& app)
                        "an OpenPGP key, or a cosign.pub. Check it against the publisher's website first. "
                        "Repeatable."),
         QStringLiteral("path"));
+    QCommandLineOption noBuiltInKeysOption(
+        QStringLiteral("no-built-in-keys"),
+        QStringLiteral("Trust only the keys added in the app and those given with --key, not the release keys of "
+                       "the distributions built into the app."));
     QCommandLineOption requireSignatureOption(
         QStringLiteral("require-signature"),
         QStringLiteral("Fail unless the checksum file or the ISO carries a good signature from a trusted key."));
@@ -256,6 +275,7 @@ CliOptions parseOptions(QCoreApplication& app)
     parser.addOption(imageSignatureOption);
     parser.addOption(noImageSignatureOption);
     parser.addOption(keyOption);
+    parser.addOption(noBuiltInKeysOption);
     parser.addOption(requireSignatureOption);
     parser.addOption(unbufferedOption);
     parser.process(app);
@@ -271,6 +291,7 @@ CliOptions parseOptions(QCoreApplication& app)
     options.imageSignaturePath = parser.value(imageSignatureOption);
     options.skipImageSignature = parser.isSet(noImageSignatureOption);
     options.keyFiles = parser.values(keyOption);
+    options.builtInKeys = !parser.isSet(noBuiltInKeysOption);
     options.requireSignature = parser.isSet(requireSignatureOption);
     options.findChecksum = parser.isSet(findOption);
     options.hashOnly = !parser.isSet(expectedOption) && !parser.isSet(checksumFileOption) && !parser.isSet(findOption);
@@ -363,7 +384,7 @@ int main(int argc, char* argv[])
 
     iso::TrustedKeys keys;
     try {
-        keys = loadKeys(options.keyFiles);
+        keys = loadKeys(options.keyFiles, options.builtInKeys);
     } catch (const std::exception& error) {
         err << error.what() << '\n';
         return 2;
@@ -407,8 +428,8 @@ int main(int argc, char* argv[])
         // The signature covers the very bytes the checksums were read from.
         const iso::ListingSignature signature =
             iso::checkListingSignature(checksumFilePath, checksumListing.data, keys.openPgp, signaturePath);
-        if (const int stop =
-                reportSignature(signature, checksumName, options.requireSignature && !imageSignatureCheckable);
+        if (const int stop = reportSignature(
+                signature, checksumName, options.requireSignature && !imageSignatureCheckable, options.builtInKeys);
             stop != 0) {
             return stop;
         }
@@ -553,7 +574,7 @@ int main(int argc, char* argv[])
             imagePreview->settled
                 ? *imagePreview->settled
                 : iso::checkImageSignature(*imageSignature, result.computedHashes, result.trailingDigests, keys);
-        exitCode = std::max(exitCode, reportImageSignature(verdict, *imageSignature, keys));
+        exitCode = std::max(exitCode, reportImageSignature(verdict, *imageSignature, options.builtInKeys));
         imageSigned = verdict.status == iso::pgp::SignatureStatus::Valid;
     }
     if (options.requireSignature && !listingSigned && !imageSigned) {

@@ -1,5 +1,7 @@
 #include "core/signatures.h"
 
+#include "core/builtin_keys.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -121,6 +123,78 @@ bool TrustedKeyStore::remove(const QString& fingerprint)
     const bool removedOpenPgp = QFile::remove(filePath(fingerprint));
     const bool removedCosign = QFile::remove(filePath(fingerprint, QStringLiteral("pem")));
     return removedOpenPgp || removedCosign;
+}
+
+QString TrustedKeyStore::disabledListPath() const
+{
+    return QDir(directory_).filePath(QStringLiteral("disabled-built-in-keys.txt"));
+}
+
+QStringList TrustedKeyStore::disabledBuiltInKeys() const
+{
+    QFile file(disabledListPath());
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxKeyFileSize) {
+        return {};
+    }
+    QStringList fingerprints;
+    for (const QByteArray& line : file.readAll().split('\n')) {
+        const QString fingerprint = QString::fromLatin1(line.trimmed()).toUpper();
+        if (!fingerprint.isEmpty()) {
+            fingerprints.append(fingerprint);
+        }
+    }
+    return fingerprints;
+}
+
+bool TrustedKeyStore::builtInKeyEnabled(const QString& fingerprint) const
+{
+    return !disabledBuiltInKeys().contains(fingerprint.toUpper());
+}
+
+void TrustedKeyStore::setBuiltInKeyEnabled(const QString& fingerprint, bool enabled)
+{
+    QStringList disabled = disabledBuiltInKeys();
+    const QString key = fingerprint.toUpper();
+    if (disabled.contains(key) != enabled) {
+        return;
+    }
+    if (enabled) {
+        disabled.removeAll(key);
+    } else {
+        disabled.append(key);
+    }
+    QByteArray contents;
+    for (const QString& entry : disabled) {
+        contents += entry.toLatin1() + '\n';
+    }
+    save(disabledListPath(), contents);
+}
+
+TrustedKeys TrustedKeys::from(const TrustedKeyStore& store, bool includeBuiltIn)
+{
+    TrustedKeys keys{store.keys(), store.cosignKeys()};
+    // A cosign key file names no one; the app knows whose a built-in one is.
+    for (cosign::PublicKey& key : keys.cosign) {
+        if (const BuiltInKey* builtIn = findBuiltInKey(key.fingerprint())) {
+            key.owner = builtIn->publisher;
+        }
+    }
+    if (!includeBuiltIn) {
+        return keys;
+    }
+    const QStringList disabled = store.disabledBuiltInKeys();
+    for (const BuiltInKey& key : builtInKeys()) {
+        // One the user added as well counts once.
+        if (disabled.contains(key.fingerprint) || store.contains(key.fingerprint)) {
+            continue;
+        }
+        if (key.openPgp) {
+            keys.openPgp.append(*key.openPgp);
+        } else if (key.cosign) {
+            keys.cosign.append(*key.cosign);
+        }
+    }
+    return keys;
 }
 
 QList<pgp::PublicKey> readKeyFile(const QString& path)

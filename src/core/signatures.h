@@ -20,6 +20,9 @@ constexpr qint64 MaxSignatureFileSize = 256 * 1024;
 // Trust is the user's decision, made by comparing a key's fingerprint with the
 // one the publisher lists on its website. A key that arrived with the download
 // proves nothing on its own: whoever could swap the ISO could swap the key.
+//
+// The keys built into the app (builtin_keys.h) are trusted as well, unless the
+// user switches them off: the store keeps which ones, for both tools too.
 class TrustedKeyStore {
   public:
     explicit TrustedKeyStore(QString directory = defaultDirectory());
@@ -37,11 +40,29 @@ class TrustedKeyStore {
     void add(const cosign::PublicKey& key);
     bool remove(const QString& fingerprint);
 
+    // Whether the built-in key with this fingerprint is trusted: unless the
+    // user switched it off.
+    bool builtInKeyEnabled(const QString& fingerprint) const;
+    // The fingerprints of the built-in keys the user switched off.
+    QStringList disabledBuiltInKeys() const;
+    // Throws std::runtime_error when the choice cannot be saved.
+    void setBuiltInKeyEnabled(const QString& fingerprint, bool enabled);
+
   private:
+    QString disabledListPath() const;
     QString filePath(const QString& fingerprint, const QString& extension = QStringLiteral("pgp")) const;
     void save(const QString& path, const QByteArray& contents) const;
 
     QString directory_;
+};
+
+// The keys signatures are checked against: those the user added, and the
+// built-in ones they have not switched off.
+struct TrustedKeys {
+    QList<pgp::PublicKey> openPgp;
+    QList<cosign::PublicKey> cosign;
+
+    static TrustedKeys from(const TrustedKeyStore& store, bool includeBuiltIn = true);
 };
 
 // Reads the public keys in a key file. Throws std::runtime_error, with a

@@ -72,6 +72,8 @@ if(ISO_USE_OPENSSL)
 endif()
 
 set(ISO_CORE_SOURCES
+    src/core/builtin_keys.cpp
+    src/core/builtin_keys.h
     src/core/checksum.cpp
     src/core/checksum.h
     src/core/cosign.cpp
@@ -88,6 +90,7 @@ set(ISO_CORE_SOURCES
     src/core/signatures.h
     src/core/verifier.cpp
     src/core/verifier.h
+    resources/publisher-keys/publisher-keys.qrc
 )
 
 # Everything of the GUI but its main(), so the window tests can link it too.

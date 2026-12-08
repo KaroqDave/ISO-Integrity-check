@@ -110,7 +110,8 @@ QString PublicKey::fingerprint() const
 
 QString PublicKey::displayName() const
 {
-    return QStringLiteral("cosign key %1").arg(formatFingerprint(fingerprint(), 4));
+    const QString name = QStringLiteral("cosign key %1").arg(formatFingerprint(fingerprint(), 4));
+    return owner.isEmpty() ? name : QStringLiteral("%1 %2").arg(owner, name);
 }
 
 QByteArray PublicKey::toPem() const

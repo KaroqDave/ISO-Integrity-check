@@ -906,6 +906,9 @@ Evaluation evaluateDocumentSignature(
     const auto conclude = [&evaluation](SignatureStatus status, const QString& message) {
         evaluation.verdict.status = status;
         evaluation.verdict.message = message;
+        if (evaluation.verdict.signer) {
+            evaluation.verdict.signerFingerprint = evaluation.verdict.signer->fingerprint();
+        }
         return evaluation;
     };
 

@@ -1,3 +1,4 @@
+#include "core/builtin_keys.h"
 #include "core/checksum.h"
 #include "core/discovery.h"
 #include "core/openpgp.h"
@@ -7,6 +8,10 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QtTest>
@@ -23,6 +28,9 @@ namespace {
 const QDateTime Now(QDate(2026, 1, 1), QTime(0, 0), QTimeZone::utc());
 // The content the fixtures' SHA256SUMS and CHECKSUM list for example.iso.
 const QByteArray ExampleIsoContent = "ISO Integrity Check test image\n";
+// Ubuntu's built-in release key, which signed the real SHA256SUMS in
+// tests/data/builtin-keys.
+const QString UbuntuFingerprint = QStringLiteral("843938DF228D22F7B3742BC0D94AA3F0EFE21092");
 
 QString fixturePath(const QString& name)
 {
@@ -102,6 +110,9 @@ class SignatureTests : public QObject {
     void identifiesFileContents();
     void formatsFingerprints();
     void trustedKeyStoreKeepsKeys();
+    void builtInKeysAreTheListedOnes();
+    void builtInKeyVerifiesARealRelease();
+    void builtInKeysCanBeSwitchedOff();
     void listingSignatureIsFoundNextToChecksumFile();
     void signifySignatureIsReportedUnsupported();
     void discoveryFindsSignedListingForIso();
@@ -471,6 +482,101 @@ void SignatureTests::trustedKeyStoreKeepsKeys()
     QVERIFY(store.remove(key.fingerprint()));
     QVERIFY(!store.contains(key.fingerprint()));
     QVERIFY(store.keys().isEmpty());
+}
+
+void SignatureTests::builtInKeysAreTheListedOnes()
+{
+    QFile index(QStringLiteral(ISO_TEST_DATA_DIR "/../../resources/publisher-keys/publishers.json"));
+    QVERIFY(index.open(QIODevice::ReadOnly));
+    const QJsonArray entries =
+        QJsonDocument::fromJson(index.readAll()).object().value(QStringLiteral("keys")).toArray();
+    QVERIFY(!entries.isEmpty());
+    // None was left out for a fingerprint that does not match, or for not
+    // reading at all.
+    QCOMPARE(builtInKeys().size(), entries.size());
+
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    QSet<QString> seen;
+    for (const BuiltInKey& key : builtInKeys()) {
+        const QByteArray name = key.fingerprint.toLatin1();
+        QVERIFY2(key.openPgp.has_value() != key.cosign.has_value(), name.constData());
+        QVERIFY2(!key.publisher.isEmpty() && key.source.startsWith(QStringLiteral("https://")), name.constData());
+        QVERIFY2(!seen.contains(key.fingerprint), name.constData());
+        seen.insert(key.fingerprint);
+        QCOMPARE(findBuiltInKey(key.fingerprint.toLower()), &key);
+        if (key.openPgp) {
+            QCOMPARE(key.openPgp->fingerprint(), key.fingerprint);
+            // A key that has expired or been revoked has to leave the app.
+            QVERIFY2(!key.openPgp->primary.revokedAt, name.constData());
+            QVERIFY2(!key.openPgp->primary.expiresAt || *key.openPgp->primary.expiresAt > now, name.constData());
+        } else {
+            QCOMPARE(key.cosign->fingerprint(), key.fingerprint);
+        }
+    }
+    QCOMPARE(findBuiltInKey({}), nullptr);
+}
+
+void SignatureTests::builtInKeyVerifiesARealRelease()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const TrustedKeyStore store(dir.filePath(QStringLiteral("keys")));
+    const QString sums = QStringLiteral(ISO_TEST_DATA_DIR "/builtin-keys/ubuntu-26.04.1-SHA256SUMS");
+    QFile file(sums);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray data = file.readAll();
+
+    // Nothing was added: Ubuntu's key is built in.
+    const ListingSignature listing =
+        checkListingSignature(sums, data, TrustedKeys::from(store).openPgp, sums + QStringLiteral(".gpg"));
+    QCOMPARE(listing.verdict.status, pgp::SignatureStatus::Valid);
+    QCOMPARE(listing.verdict.signerFingerprint, UbuntuFingerprint);
+    QVERIFY(findBuiltInKey(UbuntuFingerprint));
+    QCOMPARE(findBuiltInKey(UbuntuFingerprint)->publisher, QStringLiteral("Ubuntu"));
+
+    // Without the built-in keys, it is a key still to be added.
+    const ListingSignature without =
+        checkListingSignature(sums, data, TrustedKeys::from(store, false).openPgp, sums + QStringLiteral(".gpg"));
+    QCOMPARE(without.verdict.status, pgp::SignatureStatus::UnknownKey);
+    QCOMPARE(without.verdict.issuer, pgp::formatFingerprint(UbuntuFingerprint));
+}
+
+void SignatureTests::builtInKeysCanBeSwitchedOff()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString folder = dir.filePath(QStringLiteral("keys"));
+    TrustedKeyStore store(folder);
+    const auto count = [](const TrustedKeys& keys) { return keys.openPgp.size() + keys.cosign.size(); };
+    const qsizetype all = builtInKeys().size();
+    QCOMPARE(count(TrustedKeys::from(store)), all);
+    QCOMPARE(count(TrustedKeys::from(store, false)), 0);
+    QVERIFY(store.builtInKeyEnabled(UbuntuFingerprint));
+
+    store.setBuiltInKeyEnabled(UbuntuFingerprint.toLower(), false);
+    // Kept for the next run, and for the other tool.
+    TrustedKeyStore reopened(folder);
+    QVERIFY(!reopened.builtInKeyEnabled(UbuntuFingerprint));
+    QCOMPARE(reopened.disabledBuiltInKeys(), QStringList{UbuntuFingerprint});
+    const TrustedKeys withoutUbuntu = TrustedKeys::from(reopened);
+    QCOMPARE(count(withoutUbuntu), all - 1);
+    for (const pgp::PublicKey& key : withoutUbuntu.openPgp) {
+        QVERIFY(key.fingerprint() != UbuntuFingerprint);
+    }
+    // Built-in keys are not among the ones the user added.
+    QVERIFY(reopened.keys().isEmpty());
+    QVERIFY(!reopened.contains(UbuntuFingerprint));
+
+    // Added by the user as well, it counts once, and switching the built-in
+    // one off does not take back the user's own trust.
+    reopened.add(*findBuiltInKey(UbuntuFingerprint)->openPgp);
+    QCOMPARE(count(TrustedKeys::from(reopened)), all);
+    reopened.setBuiltInKeyEnabled(UbuntuFingerprint, true);
+    QCOMPARE(count(TrustedKeys::from(reopened)), all);
+    QVERIFY(reopened.remove(UbuntuFingerprint));
+    QCOMPARE(count(TrustedKeys::from(reopened)), all);
+    QVERIFY(reopened.builtInKeyEnabled(UbuntuFingerprint));
+    QVERIFY(reopened.disabledBuiltInKeys().isEmpty());
 }
 
 void SignatureTests::listingSignatureIsFoundNextToChecksumFile()
